@@ -14,7 +14,7 @@ Native macOS SwiftUI and Python/GMT 6 viewer and publication-grade cartographic 
 - **Large-Grid Performance**: Fast previews sample large NetCDF grids and fit the canvas at its display scale. **Export Image** renders separately at 300 DPI or higher. Above 25 million cells in the selected region, the backend samples the source to an output-sized grid (up to 6000 × 3000) to bound memory. Automatic color limits can differ between preview and export. Use a manual range for identical limits.
 - **Interactive Subregion & Polar Presets**: Box-select geographic subregions (drill down in-tab with the Path Bar or open in a new native tab with `⌥`-drag) and jump to Arctic/Antarctic stereographic presets.
 - **Reproducible GMT 6 Modern Mode Workflow**: Inspect, edit, synchronize, or export standalone `gmt` bash scripts at any time.
-- **Optional GMT-China CN-Border Support**: Disabled by default; can be enabled in **Settings (`⌘,`) → General → Map Borders** with native `URLSession` download or offline ZIP import.
+- **Optional GMT-China CN-Border Support**: Disabled by default; can be enabled in **Settings (`⌘,`) → General → Show GMT-China border options** with native `URLSession` download or offline ZIP import.
 - **Headless CLI**: Batch render maps, inspect variables, and generate standalone GMT scripts directly from the terminal.
 
 ## Requirements
@@ -24,6 +24,8 @@ Native macOS SwiftUI and Python/GMT 6 viewer and publication-grade cartographic 
 - **macOS 13.0+ (Ventura and newer)** to run the native macOS app (`Graticule.app`), or Xcode / Swift 6 toolchain to build from source. Prebuilt releases bundle the Python backend inside `Graticule.app/Contents/Resources/backend`.
 
 ## Quick Start
+
+[Download the latest macOS release](https://github.com/whdichrn/Graticule/releases/latest) for Apple silicon or Intel. Unzip the archive and move Graticule.app to Applications. The app includes the Graticule backend. Install the runtime dependencies listed above, then use **Settings → Environment → Restart & Test** to verify your setup.
 
 ### 1. Install the Python Backend & CLI
 
@@ -56,7 +58,7 @@ graticule dataset.nc -v elevation -s > run_plot.sh
 bash macos/scripts/build_app.sh --install
 ```
 
-Optional `--set-default` registers `/Applications/Graticule.app` as the default handler for `.nc`, `.nc4`, `.cdf`, `.grd`, `.h5`, and `.hdf` files.
+Optional `--set-default` registers `/Applications/Graticule.app` as the default handler for `.nc`, `.nc4`, `.cdf`, `.grd`, `.h5`, `.hdf`, and `.npz` files.
 
 Environment overrides (optional, configurable in **Settings → Environment**):
 
