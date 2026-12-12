@@ -276,6 +276,41 @@ struct WorkspaceWindowView: View {
     }
 }
 
+// SwiftUI scenes and AppKit-hosted tabs can have anonymous toolbars.
+// Share only the display mode, leaving item layout to the system.
+@MainActor
+final class WorkspaceToolbarPreference {
+    private let defaults: UserDefaults
+    private let key = "workspaceToolbarDisplayMode"
+    private var observation: NSKeyValueObservation?
+    private var lastMode: NSToolbar.DisplayMode = .default
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
+
+    func attach(to toolbar: NSToolbar) {
+        observation = nil
+        restore(on: toolbar)
+        observation = toolbar.observe(\.displayMode) { [weak self] toolbar, _ in
+            MainActor.assumeIsolated {
+                // AppKit also sends unchanged values when dismantling a tab group.
+                let mode = toolbar.displayMode
+                guard let self, mode != .default, mode != self.lastMode else { return }
+                self.lastMode = mode
+                self.defaults.set(mode.rawValue, forKey: self.key)
+            }
+        }
+    }
+
+    func restore(on toolbar: NSToolbar) {
+        let saved = defaults.object(forKey: key) as? UInt
+        let mode = saved.flatMap(NSToolbar.DisplayMode.init(rawValue:)) ?? .iconAndLabel
+        lastMode = mode
+        if toolbar.displayMode != mode { toolbar.displayMode = mode }
+    }
+}
+
 private struct WorkspaceWindowBridge: NSViewRepresentable {
     let session: PlotSession
 
@@ -288,6 +323,8 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
     final class WindowObserver: NSView {
         private let session: PlotSession
         private weak var observedWindow: NSWindow?
+        private let toolbarPreference = WorkspaceToolbarPreference()
+        private var toolbarObservation: NSKeyValueObservation?
 
         init(session: PlotSession) {
             self.session = session
@@ -303,7 +340,11 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
             session.window = window
             window.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
             window.tabbingMode = .preferred
-            window.toolbar?.displayMode = .iconAndLabel
+            toolbarObservation = window.observe(\.toolbar, options: [.initial]) { [weak self] window, _ in
+                MainActor.assumeIsolated {
+                    if let toolbar = window.toolbar { self?.toolbarPreference.attach(to: toolbar) }
+                }
+            }
 
             let center = NotificationCenter.default
             center.removeObserver(self)
@@ -312,6 +353,7 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
         }
 
         @objc private func becameKey() {
+            if let toolbar = window?.toolbar { toolbarPreference.restore(on: toolbar) }
             let id = session.id
             Task { @MainActor in
                 let workspace = WorkspaceManager.shared

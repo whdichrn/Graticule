@@ -457,6 +457,35 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkspaceToolbarFollowsLastChoiceAcrossTabsAndLaunches() throws {
+        _ = NSApplication.shared
+        let suite = "GraticuleTests.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let first = NSToolbar(identifier: "first")
+        let second = NSToolbar(identifier: "second")
+        let a = WorkspaceToolbarPreference(defaults: defaults)
+        let b = WorkspaceToolbarPreference(defaults: defaults)
+        a.attach(to: first)
+        XCTAssertEqual(first.displayMode, .iconAndLabel)
+        first.displayMode = .iconOnly
+        b.attach(to: second)
+        XCTAssertEqual(second.displayMode, .iconOnly)
+
+        second.displayMode = .iconAndLabel
+        // Closing a tab group can reapply an inactive tab's existing value.
+        first.displayMode = .iconOnly
+        a.restore(on: first)
+        XCTAssertEqual(first.displayMode, .iconAndLabel)
+        first.displayMode = .iconOnly
+        let restored = NSToolbar(identifier: "reopened")
+        let next = WorkspaceToolbarPreference(defaults: try XCTUnwrap(UserDefaults(suiteName: suite)))
+        next.attach(to: restored)
+        XCTAssertEqual(restored.displayMode, .iconOnly)
+    }
+
+    @MainActor
     func testWorkspaceTabIsPreparedOffscreen() {
         _ = NSApplication.shared
         let workspace = WorkspaceManager.shared
