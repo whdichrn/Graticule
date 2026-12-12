@@ -505,6 +505,58 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testStyleCardEdgesStayAlignedAsContentChanges() throws {
+        _ = NSApplication.shared
+        let session = PlotSession()
+        session.selectedInspectorTab = .style
+        session.config = PlotConfig(variableName: "group/value")
+        let host = NSHostingView(rootView: PlotInspectorView(workspace: .shared, session: session))
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 295, height: 900),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.contentView = host
+        defer { window.contentView = nil }
+        // Measure controls inside the cards. The split view can stay still
+        // even if every card shifts when a scrollbar appears.
+        func checkEdges(width: CGFloat, height: CGFloat) throws -> CGRect {
+            window.setContentSize(NSSize(width: width, height: height))
+            host.layoutSubtreeIfNeeded()
+            let field = try XCTUnwrap(findView(NSTextField.self, in: host) {
+                $0.isEditable && $0.stringValue == session.config?.title
+            })
+            let rect = field.convert(field.bounds, to: host)
+            XCTAssertGreaterThan(rect.width, width - 80)
+            XCTAssertGreaterThan(rect.minX, 0)
+            XCTAssertLessThan(rect.maxX, width)
+            if session.config?.cptCategorical == false {
+                let range = try XCTUnwrap(findView(NSSegmentedControl.self, in: host) {
+                    $0.label(forSegment: 0) == ColorRangeMode.automatic.rawValue
+                })
+                let rangeRect = range.convert(range.bounds, to: host)
+                XCTAssertEqual(rangeRect.midX, rect.midX, accuracy: 1)
+                XCTAssertEqual(rangeRect.width, rect.width, accuracy: 6)
+            }
+            return rect
+        }
+
+        for width: CGFloat in [265, 295, 360] {
+            session.config?.title = "Altitude"
+            let initial = try checkEdges(width: width, height: 900)
+            for mode in [ColorRangeMode.manual, .symmetric, .automatic] {
+                session.config?.setRangeMode(mode, displayedRange: [-123456.789, 987654.321])
+                session.config?.title = String(repeating: "altitude ", count: 40)
+                session.config?.cptReverse.toggle()
+                session.isRendering.toggle()
+                session.config?.cptContinuous = mode == .automatic
+                session.config?.cptCategorical = mode == .symmetric
+                let changed = try checkEdges(width: width, height: 420)
+                XCTAssertEqual(changed.minX, initial.minX, accuracy: 0.5)
+                XCTAssertEqual(changed.maxX, initial.maxX, accuracy: 0.5)
+            }
+        }
+    }
+
+    @MainActor
     func testInspectorStartsOnInfoAndUsesEqualTabs() throws {
         _ = NSApplication.shared
         let session = PlotSession()
@@ -561,10 +613,10 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
-    private func findView<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
-        if let result = view as? T { return result }
+    private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
+        if let result = view as? T, matching(result) { return result }
         for child in view.subviews {
-            if let result = findView(type, in: child) { return result }
+            if let result = findView(type, in: child, matching: matching) { return result }
         }
         return nil
     }

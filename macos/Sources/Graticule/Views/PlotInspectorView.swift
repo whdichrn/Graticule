@@ -22,7 +22,7 @@ struct PlotInspectorView: View {
             // The split view owns the width. Never feed a page's intrinsic
             // size (including the active field editor) back to the divider.
             GeometryReader { bounds in
-                inspectorPage
+                inspectorPage(width: bounds.size.width)
                     .frame(width: bounds.size.width, height: bounds.size.height)
             }
         }
@@ -48,12 +48,12 @@ struct PlotInspectorView: View {
     }
 
     @ViewBuilder
-    private var inspectorPage: some View {
+    private func inspectorPage(width: CGFloat) -> some View {
         switch session.config == nil ? InspectorTab.info : session.selectedInspectorTab {
         case .map:
-            mapInspectorForm
+            mapInspectorForm(width: width)
         case .style:
-            styleInspectorForm
+            styleInspectorForm(width: width)
         case .info:
             DatasetInfoView(workspace: workspace, session: session)
         }
@@ -116,14 +116,52 @@ struct PlotInspectorView: View {
         }
     }
 
+    // Size every card from the viewport, independent of the widest control,
+    // focus rings and whether the content currently needs a scrollbar.
+    private func inspectorForm<Content: View>(width: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        let inset: CGFloat = 14
+        let gutter = NSScroller.preferredScrollerStyle == .legacy
+            ? NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) : 0
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                content()
+            }
+            .frame(width: max(0, width - 2 * inset - gutter), alignment: .leading)
+            .padding([.leading, .vertical], inset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.switch)
+        .controlSize(.small)
+    }
+
+    private func inspectorCard<Content: View>(_ title: String? = nil, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let title {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+            }
+            content()
+        }
+        .padding(10)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func inspectorToggle(_ label: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(label).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
     @ViewBuilder
-    private var mapInspectorForm: some View {
+    private func mapInspectorForm(width: CGFloat) -> some View {
         let isGeo = session.config?.isGeographic ?? true
         let currentProj = session.config?.projection ?? ""
-        Form {
-            Section("Projection") {
+        inspectorForm(width: width) {
+            inspectorCard("Projection") {
                 if isGeo {
-                    Toggle("Auto-recommend for region", isOn: Binding(
+                    inspectorToggle("Auto-select projection", isOn: Binding(
                         get: { session.config?.projectionMode == "auto" },
                         set: { isAuto in
                             session.config?.projectionMode = isAuto ? "auto" : "manual"
@@ -158,7 +196,8 @@ struct PlotInspectorView: View {
                 if isGeo && ProjectionCenterHelper.supportsCentralMeridian(currentProj) {
                     let currentLon0 = ProjectionCenterHelper.extractCentralMeridian(from: currentProj)
                     HStack(spacing: 6) {
-                        Text("Center Lon")
+                        Text("Center")
+                            .help("Central meridian (longitude)")
                             .foregroundStyle(.secondary)
                         Spacer(minLength: 4)
                         Button("0°") {
@@ -194,7 +233,7 @@ struct PlotInspectorView: View {
                 HStack {
                     Text("GMT -J")
                         .foregroundStyle(.secondary)
-                    TextField("", text: $customProjectionText, prompt: Text(isGeo ? "e.g. M16c" : "e.g. X16c/10c"))
+                    TextField("Projection", text: $customProjectionText, prompt: Text(isGeo ? "e.g. M16c" : "e.g. X16c/10c"))
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .font(.system(.body, design: .monospaced))
@@ -210,7 +249,7 @@ struct PlotInspectorView: View {
                 }
             }
 
-            Section(isGeo ? "Region (-R)" : "Data Bounds (-R)") {
+            inspectorCard(isGeo ? "Region (-R)" : "Data Bounds (-R)") {
                 Grid(horizontalSpacing: 10, verticalSpacing: 8) {
                     GridRow {
                         boundField(isGeo ? "W" : "X min", index: 0)
@@ -234,7 +273,7 @@ struct PlotInspectorView: View {
                 }
             }
 
-            Section(isGeo ? "Overlays & Masking" : "Frame & Colorbar") {
+            inspectorCard(isGeo ? "Overlays & Masking" : "Frame & Colorbar") {
                 if isGeo {
                     Picker("Mask area", selection: binding(\.maskMode)) {
                         Text("None").tag("none")
@@ -242,9 +281,9 @@ struct PlotInspectorView: View {
                         Text("Hide ocean (land only)").tag("ocean")
                     }
                     if session.config?.maskMode != "none" {
-                        TextField("Mask fill", text: binding(\.maskColor))
+                        optionField("Mask fill", \.maskColor)
                     }
-                    Toggle("Coastlines", isOn: binding(\.showCoast))
+                    inspectorToggle("Coastlines", isOn: binding(\.showCoast))
 
                     let cnEnabled = workspace.environment.enableCNBorders
                     Picker("Borders", selection: Binding(
@@ -277,7 +316,7 @@ struct PlotInspectorView: View {
 
                     let activeBorder = session.config?.borderMode ?? "none"
                     if cnEnabled && activeBorder.contains("cn_") {
-                        TextField("Border pen", text: binding(\.borderPen))
+                        optionField("Border pen", \.borderPen)
                         if workspace.cnBorderStatus?.installed != true {
                             VStack(alignment: .leading, spacing: 6) {
                                 Text("GMT-China CN-border dataset not found locally.")
@@ -309,9 +348,9 @@ struct PlotInspectorView: View {
                     }
                 }
 
-                Toggle("Frame & tick labels", isOn: binding(\.showFrame))
-                Toggle("Gridlines", isOn: binding(\.showGrid))
-                Toggle("Colorbar", isOn: binding(\.showColorbar))
+                inspectorToggle("Frame & tick labels", isOn: binding(\.showFrame))
+                inspectorToggle("Gridlines", isOn: binding(\.showGrid))
+                inspectorToggle("Colorbar", isOn: binding(\.showColorbar))
 
                 if isGeo {
                     Picker("Coast detail", selection: binding(\.coastResolution)) {
@@ -325,7 +364,6 @@ struct PlotInspectorView: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func applyCenterLon(_ lon0: Double) {
@@ -368,9 +406,9 @@ struct PlotInspectorView: View {
     }
 
     @ViewBuilder
-    private var styleInspectorForm: some View {
-        Form {
-            Section("Palette (-C)") {
+    private func styleInspectorForm(width: CGFloat) -> some View {
+        inspectorForm(width: width) {
+            inspectorCard("Palette (-C)") {
                 let builtIn = GMTColorPalettes.builtInNames
                 let currentCpt = session.config?.cpt ?? "turbo"
 
@@ -403,7 +441,9 @@ struct PlotInspectorView: View {
                 HStack {
                     Text("Custom / .cpt")
                         .foregroundStyle(.secondary)
-                    TextField("", text: $customCptText, prompt: Text("palette, colors, or .cpt"))
+                        .fixedSize()
+                    TextField("Custom palette", text: $customCptText, prompt: Text("palette or .cpt"))
+                        .frame(minWidth: 0, maxWidth: .infinity)
                         .labelsHidden()
                         .textFieldStyle(.roundedBorder)
                         .onSubmit {
@@ -481,12 +521,12 @@ struct PlotInspectorView: View {
                     }
                 }
 
-                Toggle("Reverse palette (-Ic)", isOn: binding(\.cptReverse))
+                inspectorToggle("Reverse palette (-Ic)", isOn: binding(\.cptReverse))
             }
 
             if session.config?.cptCategorical == true {
                 let count = session.config?.flagValues.count ?? 0
-                Section("Categorical Flags") {
+                inspectorCard("Categorical Flags") {
                     Text(count > 0
                          ? "Auto-assigning discrete colors for \(count) CF flag values."
                          : "Assigning distinct qualitative colors per unique value.")
@@ -494,22 +534,17 @@ struct PlotInspectorView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                Section("Color Range (-T)") {
+                inspectorCard("Color Range (-T)") {
                     let mode = session.config?.rangeMode ?? .automatic
                     let limits = session.config?.cptRange ?? session.currentRender?.resolvedConfig.cptRange
-                    Picker("Range", selection: Binding(
+                    InspectorSegments(label: "Color range", options: ColorRangeMode.allCases, selection: Binding(
                         get: { mode },
                         set: { newMode in
                             session.config?.setRangeMode(newMode, displayedRange: limits)
                             session.scheduleRender(delayMs: 150)
                         }
-                    )) {
-                        ForEach(ColorRangeMode.allCases, id: \.self) { option in
-                            Text(option.rawValue).tag(option)
-                        }
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
+                    ), controlSize: .small)
+                    .frame(minWidth: 0, maxWidth: .infinity)
 
                     // Keep the same row and its sizing in every mode, even during a scan.
                     HStack(spacing: 8) {
@@ -523,19 +558,19 @@ struct PlotInspectorView: View {
                 }
             }
 
-            Section("Labels") {
-                TextField("Title", text: binding(\.title))
-                TextField("Colorbar label", text: binding(\.colorbarTitle))
+            inspectorCard("Labels") {
+                labelField("Title", \.title)
+                labelField("Colorbar label", \.colorbarTitle)
                 if !isTrack {
-                    TextField("Missing data (NaN)", text: binding(\.nanColor))
+                    optionField("NaN color", \.nanColor)
                 }
             }
 
-            Section {
+            inspectorCard {
                 DisclosureGroup("Advanced GMT Options", isExpanded: $advancedExpanded) {
-                    Stepper("Title size: \(Int(session.config?.titleSize ?? 14)) pt", value: binding(\.titleSize), in: 6...48)
-                    Stepper("Tick size: \(Int(session.config?.annotationSize ?? 10)) pt", value: binding(\.annotationSize), in: 6...36)
-                    Stepper("Label size: \(Int(session.config?.labelSize ?? 11)) pt", value: binding(\.labelSize), in: 6...36)
+                    sizeStepper("Title size", \.titleSize, in: 6...48)
+                    sizeStepper("Tick size", \.annotationSize, in: 6...36)
+                    sizeStepper("Label size", \.labelSize, in: 6...36)
 
                     HStack(spacing: 6) {
                         Text("X / Y ticks")
@@ -563,12 +598,18 @@ struct PlotInspectorView: View {
                         }
                     }
 
-                    Stepper("Preview DPI: \(session.config?.dpi ?? 200)", value: binding(\.dpi), in: 72...600, step: 25)
+                    Stepper(value: binding(\.dpi), in: 72...600, step: 25) {
+                        HStack {
+                            Text("Preview DPI")
+                            Spacer()
+                            Text("\(session.config?.dpi ?? 200)").monospacedDigit()
+                        }
+                    }
                     Text("Fast previews fit the canvas up to this DPI. Export quality is independent of window size.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     if !isTrack {
-                        Toggle("Fast preview for large grids", isOn: binding(\.preview))
+                        inspectorToggle("Fast preview for large grids", isOn: binding(\.preview))
                     }
 
                     optionField(isTrack ? "plot args" : "grdimage args", \.extraArgs)
@@ -599,7 +640,28 @@ struct PlotInspectorView: View {
                 .disclosureGroupStyle(InspectorDisclosureStyle())
             }
         }
-        .formStyle(.grouped)
+    }
+
+    private func sizeStepper(_ label: String, _ keyPath: WritableKeyPath<PlotConfig, Double>,
+                             in range: ClosedRange<Double>) -> some View {
+        Stepper(value: binding(keyPath), in: range) {
+            HStack {
+                Text(label)
+                Spacer()
+                Text("\(Int(session.config?[keyPath: keyPath] ?? range.lowerBound)) pt").monospacedDigit()
+            }
+        }
+    }
+
+    private func labelField(_ label: String, _ keyPath: WritableKeyPath<PlotConfig, String>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).foregroundStyle(.secondary)
+            TextField(label, text: binding(keyPath), prompt: Text(""))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .help(session.config?[keyPath: keyPath] ?? "")
+        }
     }
 
     private func optionField(_ label: String, _ keyPath: WritableKeyPath<PlotConfig, String>) -> some View {
@@ -607,7 +669,7 @@ struct PlotInspectorView: View {
             Text(label)
                 .foregroundStyle(.secondary)
                 .frame(width: 90, alignment: .leading)
-            TextField(label, text: binding(keyPath))
+            TextField(label, text: binding(keyPath), prompt: Text(""))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.callout, design: .monospaced))
@@ -648,44 +710,60 @@ struct PlotInspectorView: View {
 }
 
 // Keep native keyboard navigation and give every tab the same hit area.
-struct InspectorTabs: NSViewRepresentable {
+struct InspectorTabs: View {
     @Binding var selection: InspectorTab
     let hasPlot: Bool
 
+    var body: some View {
+        InspectorSegments(label: "Inspector", options: InspectorTab.allCases,
+                          selection: hasPlot ? $selection : .constant(.info),
+                          isEnabled: { hasPlot || $0 == .info })
+    }
+}
+
+private struct InspectorSegments<Option: RawRepresentable & Equatable>: NSViewRepresentable where Option.RawValue == String {
+    let label: String
+    let options: [Option]
+    @Binding var selection: Option
+    var controlSize: NSControl.ControlSize = .regular
+    var isEnabled: (Option) -> Bool = { _ in true }
+
     func makeNSView(context: Context) -> NSSegmentedControl {
-        let control = NSSegmentedControl(labels: InspectorTab.allCases.map(\.rawValue),
+        let control = NSSegmentedControl(labels: options.map(\.rawValue),
                                          trackingMode: .selectOne, target: context.coordinator,
-                                         action: #selector(Coordinator.selectTab(_:)))
+                                         action: #selector(Coordinator.selectSegment(_:)))
+        control.controlSize = controlSize
         control.segmentDistribution = .fillEqually
         control.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        control.setAccessibilityLabel("Inspector")
+        control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        control.setAccessibilityLabel(label)
         return control
     }
 
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
-        context.coordinator.selection = $selection
-        for (index, tab) in InspectorTab.allCases.enumerated() {
-            let enabled = hasPlot || tab == .info
+        context.coordinator.parent = self
+        for (index, option) in options.enumerated() {
+            let enabled = isEnabled(option)
             if control.isEnabled(forSegment: index) != enabled {
                 control.setEnabled(enabled, forSegment: index)
             }
-            if tab == (hasPlot ? selection : .info), control.selectedSegment != index {
+            if option == selection, control.selectedSegment != index {
                 control.selectedSegment = index
             }
         }
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator($selection) }
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     @MainActor
     final class Coordinator: NSObject {
-        var selection: Binding<InspectorTab>
-        init(_ selection: Binding<InspectorTab>) { self.selection = selection }
+        var parent: InspectorSegments
+        init(_ parent: InspectorSegments) { self.parent = parent }
 
-        @objc func selectTab(_ sender: NSSegmentedControl) {
-            let tabs = InspectorTab.allCases
-            if tabs.indices.contains(sender.selectedSegment) {
-                selection.wrappedValue = tabs[sender.selectedSegment]
+        @objc func selectSegment(_ sender: NSSegmentedControl) {
+            let index = sender.selectedSegment
+            if parent.options.indices.contains(index) {
+                parent.selection = parent.options[index]
             }
         }
     }
