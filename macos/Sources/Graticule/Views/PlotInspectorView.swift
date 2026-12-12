@@ -609,7 +609,7 @@ struct PlotInspectorView: View {
                     }
 
                     Stepper("Preview DPI: \(session.config?.dpi ?? 200)", value: binding(\.dpi), in: 72...600, step: 25)
-                    Text("Single-panel and subregion previews auto-boost up to 300 DPI for Retina clarity.")
+                    Text("Fast previews fit the canvas up to this DPI. Export quality is independent of window size.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     if !isTrack {

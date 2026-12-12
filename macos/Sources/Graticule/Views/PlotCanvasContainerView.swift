@@ -22,6 +22,7 @@ private struct AdaptiveGlassBackground: ViewModifier {
 }
 
 struct PlotCanvasContainerView: View {
+    @Environment(\.displayScale) private var displayScale
     @ObservedObject var workspace: WorkspaceManager
     @ObservedObject var session: PlotSession
 
@@ -31,6 +32,7 @@ struct PlotCanvasContainerView: View {
                 if let render = session.currentRender {
                     MapCanvasView(
                         imagePath: render.imagePath,
+                        geometry: CanvasGeometry(render.resolvedConfig),
                         mapBbox: render.mapBbox,
                         hoverGrid: session.hoverGrid,
                         interactionMode: session.interactionMode,
@@ -98,6 +100,19 @@ struct PlotCanvasContainerView: View {
             .padding(.horizontal, 14)
             .zIndex(10)
         }
+        .background {
+            GeometryReader { proxy in
+                let pixels = [proxy.size.width, proxy.size.height].map { Int(($0 * displayScale).rounded()) }
+                Color.clear
+                    .onAppear { updateCanvasSize(pixels) }
+                    .onChange(of: pixels) { updateCanvasSize($0) }
+            }
+        }
+    }
+
+    private func updateCanvasSize(_ pixels: [Int]) {
+        // Resizing the native view never starts a new GMT render.
+        if pixels.allSatisfy({ $0 > 0 }) { session.canvasPixels = pixels }
     }
 
     @ViewBuilder

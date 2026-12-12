@@ -183,3 +183,23 @@ def test_rpc_server_fast_sigterm_exit(tmp_path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
+
+
+def test_hover_cache_respects_projection_settings(engine, monkeypatch):
+    from dataclasses import replace
+    from graticule.backend.gmt_engine import PlotConfig
+    from graticule.backend.rpc_server import RPCServer
+    calls = []
+    def inverse(points, *args):
+        calls.append(args)
+        return points
+    monkeypatch.setattr(engine, "inverse_project_points", inverse)
+    rpc = RPCServer()
+    cfg = PlotConfig("source", region=(0, 90, 0, 45))
+    try:
+        for opts in ({}, {"cpt": "haxby", "title": "New"}, {"gmt_conf": "FONT_TITLE=12p"},
+                     {"projection": "M16c"}, {"region": (10, 90, 0, 45)}, {"gmt_conf": "PROJ_ELLIPSOID=Sphere"}):
+            rpc._hover_coordinates(engine, replace(cfg, **opts), (16, 8))
+        assert len(calls) == 4
+    finally:
+        rpc.close()

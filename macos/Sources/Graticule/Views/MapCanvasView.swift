@@ -1,8 +1,23 @@
 import AppKit
 import SwiftUI
 
+struct CanvasGeometry: Equatable {
+    let source: String
+    let variable: String
+    let region: [Double]?
+    let projection: String
+
+    init(_ config: PlotConfig) {
+        source = config.sourcePath
+        variable = config.variableName
+        region = config.region
+        projection = config.projection
+    }
+}
+
 struct MapCanvasView: NSViewRepresentable {
     let imagePath: String?
+    let geometry: CanvasGeometry
     let mapBbox: [Double]?
     let hoverGrid: HoverGrid?
     let interactionMode: InteractionMode
@@ -25,9 +40,8 @@ struct MapCanvasView: NSViewRepresentable {
         nsView.onZoomChanged = onZoomChanged
         nsView.onBoxSelected = onBoxSelected
         nsView.hoverGrid = hoverGrid
-        nsView.mapBbox = mapBbox
         nsView.setInteractionMode(interactionMode)
-        nsView.updateImage(path: imagePath)
+        nsView.updateImage(path: imagePath, geometry: geometry, bbox: mapBbox)
         nsView.handleViewRequests(fitToken: fitRequestToken, actualToken: actualSizeRequestToken)
     }
 }
@@ -54,6 +68,7 @@ final class MapCanvasNSView: NSView {
     var hoverGrid: HoverGrid?
     var mapBbox: [Double]?
 
+    private var geometry: CanvasGeometry?
     private var loadedImagePath: String?
     private var cgImage: CGImage?
     private var imageSize: CGSize = .zero
@@ -110,8 +125,12 @@ final class MapCanvasNSView: NSView {
         needsDisplay = true
     }
 
-    func updateImage(path: String?) {
+    func updateImage(path: String?, geometry: CanvasGeometry, bbox: [Double]?) {
         guard path != loadedImagePath else { return }
+        let oldBox = mapBbox
+        let keepView = hasInitializedFit && self.geometry == geometry
+        self.geometry = geometry
+        mapBbox = bbox
         loadedImagePath = path
         guard let path,
               let nsImage = NSImage(contentsOfFile: path),
@@ -122,11 +141,16 @@ final class MapCanvasNSView: NSView {
             needsDisplay = true
             return
         }
-        let previousSize = imageSize
         cgImage = cg
         imageSize = CGSize(width: cg.width, height: cg.height)
-        if !hasInitializedFit || previousSize == .zero {
-            fitInView()
+        if keepView, let oldBox, let bbox, oldBox.count == 4, bbox.count == 4,
+           oldBox[2] > oldBox[0], bbox[2] > bbox[0] {
+            // Anchor to the map frame, since title and colorbar margins can change.
+            let previousScale = scale
+            scale *= (oldBox[2] - oldBox[0]) / (bbox[2] - bbox[0])
+            offset.x += oldBox[0] * previousScale - bbox[0] * scale
+            offset.y += oldBox[1] * previousScale - bbox[1] * scale
+            onZoomChanged(Double(scale))
         } else {
             fitInView()
         }

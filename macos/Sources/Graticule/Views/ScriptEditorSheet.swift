@@ -134,6 +134,7 @@ struct ScriptEditorSheet: View {
                     hoverB64: nil,
                     elapsedSec: 0
                 )
+                session.invalidatePreview()
                 session.applyRenderResult(render, styleSignature: effective.styleSignature, customMessage: "Executed custom GMT script")
                 dismiss()
             } else {

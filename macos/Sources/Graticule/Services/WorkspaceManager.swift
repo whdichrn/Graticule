@@ -8,6 +8,26 @@ enum InteractionMode: String, CaseIterable, Sendable {
     case select
 }
 
+/// Only previews are replaceable. Exports and scripts use their own RPC calls.
+@MainActor
+final class PreviewQueue {
+    private var running = false
+    private var pending: (() async -> Void)?
+
+    func submit(_ job: @escaping () async -> Void) async {
+        pending = job
+        guard !running else { return }
+        running = true
+        defer { running = false }
+        while let next = pending {
+            pending = nil
+            await next()
+        }
+    }
+
+    func discardPending() { pending = nil }
+}
+
 @MainActor
 final class PlotSession: ObservableObject, Identifiable {
     let id: UUID
@@ -32,6 +52,8 @@ final class PlotSession: ObservableObject, Identifiable {
     @Published var selectedInspectorTab: InspectorTab = .map
     var parentWindowIDForTabbing: ObjectIdentifier?
 
+    var canvasPixels: [Int]?
+    private let previews = PreviewQueue()
     private var debounceTask: Task<Void, Never>?
     private var renderGeneration: Int = 0
     private weak var workspace: WorkspaceManager?
@@ -46,28 +68,43 @@ final class PlotSession: ObservableObject, Identifiable {
         self.workspace = workspace
     }
 
-    func scheduleRender(delayMs: Int = 350) {
+    func invalidatePreview() {
         debounceTask?.cancel()
+        previews.discardPending()
+        renderGeneration += 1
+        isRendering = false
+    }
+
+    func scheduleRender(delayMs: Int = 350) {
+        invalidatePreview()
         debounceTask = Task { [weak self] in
             if delayMs > 0 {
                 try? await Task.sleep(for: .milliseconds(delayMs))
             }
             guard !Task.isCancelled, let self else { return }
+            self.debounceTask = nil
             await self.renderNow()
         }
     }
 
     func renderNow() async {
         debounceTask?.cancel()
-        guard let config, let workspace else { return }
+        guard let config else { return }
         renderGeneration += 1
-        let myGen = renderGeneration
+        let generation = renderGeneration
         isRendering = true
         errorMessage = nil
         statusText = "Rendering…"
 
+        await previews.submit { [weak self] in
+            await self?.performPreview(config, generation: generation)
+        }
+    }
+
+    private func performPreview(_ config: PlotConfig, generation myGen: Int) async {
+        guard let workspace else { return }
         do {
-            let result = try await workspace.rpc.render(config: config, outputPath: nil, isExport: false, includeHover: true)
+            let result = try await workspace.rpc.render(config: config, canvasPixels: canvasPixels)
             guard myGen == renderGeneration else { return }
             applyRenderResult(result, styleSignature: config.styleSignature)
         } catch {
@@ -110,6 +147,7 @@ final class PlotSession: ObservableObject, Identifiable {
                 isGeographic: config.isGeographic,
                 isTrack: varMeta?.isTrack == true
             )
+            guard self.config == config else { return }
             recommendedProjections = options
             if config.projectionMode == "auto", let first = options.first {
                 self.config?.projection = first.code
@@ -128,6 +166,7 @@ final class PlotSession: ObservableObject, Identifiable {
               let y = varMeta.yRange else {
             return
         }
+        invalidatePreview()
         let fullRegion = [x[0], x[1], y[0], y[1]]
         config?.region = fullRegion
         config?.title = varMeta.displayTitle
@@ -150,13 +189,16 @@ final class PlotSession: ObservableObject, Identifiable {
         cfg.projection = entry.projection
         cfg.projectionMode = entry.projectionMode
         cfg.title = entry.title
+        invalidatePreview()
         config = cfg
         await refreshRecommendations()
 
         if let cached = entry.cachedRender,
            entry.cacheStyleSignature == cfg.styleSignature,
+           cached.resolvedConfig.projection == config?.projection,
+           cached.resolvedConfig.region == config?.region,
            FileManager.default.fileExists(atPath: cached.imagePath) {
-            renderGeneration += 1
+            invalidatePreview()
             currentRender = cached
             hoverGrid = HoverGrid(base64: cached.hoverB64, size: cached.hoverGridSize)
             isRendering = false
@@ -377,6 +419,7 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func unregisterSession(id: UUID) {
+        sessions[id]?.invalidatePreview()
         sessions.removeValue(forKey: id)
         sessionOrder.removeAll { $0 == id }
         if activeSessionID == id {
@@ -584,6 +627,7 @@ final class WorkspaceManager: ObservableObject {
             return
         }
 
+        target.invalidatePreview()
         target.datasetPath = ds.filePath
         target.variableName = variable.name
 
@@ -607,6 +651,8 @@ final class WorkspaceManager: ObservableObject {
                 isGeographic: true,
                 isTrack: variable.isTrack
             ) {
+                guard target.datasetPath == ds.filePath, target.variableName == variable.name,
+                      sessions[target.id] === target else { return }
                 target.recommendedProjections = options
                 if let first = options.first {
                     cfg.projection = first.code
@@ -618,6 +664,8 @@ final class WorkspaceManager: ObservableObject {
             cfg.projectionMode = "manual"
         }
 
+        guard target.datasetPath == ds.filePath, target.variableName == variable.name,
+              sessions[target.id] === target else { return }
         target.config = cfg
         target.regionHistory.reset(root: RegionEntry(
             label: "Full Extent",
@@ -713,6 +761,7 @@ final class WorkspaceManager: ObservableObject {
             await newSession.refreshRecommendations()
             await newSession.renderNow()
         } else {
+            source.invalidatePreview()
             source.config = baseConfig
             source.regionHistory.push(RegionEntry(
                 label: entryLabel,
@@ -857,6 +906,7 @@ final class WorkspaceManager: ObservableObject {
                 s.structureSheetDatasetPath = nil
             }
             if s.datasetPath == path {
+                s.invalidatePreview()
                 s.datasetPath = nil
                 s.variableName = nil
                 s.config = nil

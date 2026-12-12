@@ -382,13 +382,15 @@ actor RPCClient {
         config: PlotConfig,
         outputPath: String? = nil,
         isExport: Bool = false,
-        includeHover: Bool = true
+        includeHover: Bool = true,
+        canvasPixels: [Int]? = nil
     ) async throws -> RenderResult {
         var params: [String: Any] = [
             "config": try Self.encodeToDict(config),
             "is_export": isExport,
             "include_hover": includeHover
         ]
+        if let canvasPixels, !isExport { params["canvas_pixels"] = canvasPixels }
         if let outputPath {
             params["output_path"] = outputPath
         }

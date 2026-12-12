@@ -10,7 +10,6 @@ import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
-import gc
 import json
 import os
 from pathlib import Path
@@ -178,6 +177,7 @@ class RPCServer:
         self._write_lock = threading.Lock()
         self._state_lock = threading.RLock()
         self._engine: Optional[GMTEngine] = None
+        self._hover_cache = None
         _cleanup_stale_temp_dirs()
         self._temp_owner = tempfile.TemporaryDirectory(prefix="graticule_rpc_")
         self._preview_cache: OrderedDict[str, str] = OrderedDict()
@@ -337,7 +337,11 @@ class RPCServer:
             )
 
         t0 = time.perf_counter()
-        resolved = engine.render(cfg, target_path)
+        pixels = None if is_export else params.get("canvas_pixels")
+        if pixels is not None and (not isinstance(pixels, list) or len(pixels) != 2 or
+                                   not all(isinstance(p, int) and p > 0 for p in pixels)):
+            raise ValueError("canvas_pixels requires a positive width and height.")
+        resolved = engine.render(cfg, target_path, canvas_pixels=pixels)
         if not is_export and not output_path:
             self._register_preview_file(target_path)
 
@@ -357,21 +361,8 @@ class RPCServer:
         hover_b64 = None
         hover_size = 0
         if include_hover and resolved.region and dims_cm:
-            uv = np.linspace(0.0, 1.0, HOVER_GRID_SIZE)
-            u, v = np.meshgrid(uv, uv)
-            points = np.column_stack((u.ravel(), v.ravel()))
-            coords = engine.inverse_project_points(
-                points,
-                resolved.region,
-                resolved.projection,
-                tuple(dims_cm),
-                resolved.gmt_conf,
-            )
-            arr = np.asarray(coords, dtype="<f4").reshape(HOVER_GRID_SIZE, HOVER_GRID_SIZE, 2)
-            hover_b64 = base64.b64encode(arr.tobytes()).decode("ascii")
+            hover_b64 = self._hover_coordinates(engine, resolved, tuple(dims_cm))
             hover_size = HOVER_GRID_SIZE
-            del uv, u, v, points, coords, arr
-            gc.collect()
 
         elapsed = time.perf_counter() - t0
         return {
@@ -383,6 +374,19 @@ class RPCServer:
             "hover_b64": hover_b64,
             "elapsed_sec": float(elapsed),
         }
+
+    def _hover_coordinates(self, engine, config, dims_cm):
+        # The render worker is serial. Reuse only the most recent geometry.
+        key = (config.region, config.projection, dims_cm, engine._projection_settings(config.gmt_conf))
+        if self._hover_cache is not None and self._hover_cache[0] == key:
+            return self._hover_cache[1]
+        uv = np.linspace(0.0, 1.0, HOVER_GRID_SIZE)
+        u, v = np.meshgrid(uv, uv)
+        points = np.column_stack((u.ravel(), v.ravel()))
+        coords = engine.inverse_project_points(points, config.region, config.projection, dims_cm, config.gmt_conf)
+        encoded = base64.b64encode(np.asarray(coords, dtype="<f4").tobytes()).decode("ascii")
+        self._hover_cache = (key, encoded)
+        return encoded
 
     def _handle_scan_range(self, params: Dict[str, Any]) -> Dict[str, Any]:
         engine = self._get_engine()

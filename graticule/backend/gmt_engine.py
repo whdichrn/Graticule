@@ -7,7 +7,6 @@ All labels, messages, and comments are in English.
 
 from dataclasses import dataclass, field, replace, asdict
 from typing import Optional, Tuple, Dict, Any, List
-import gc
 import subprocess
 import shutil
 import tempfile
@@ -594,7 +593,6 @@ class GMTEngine:
         except ImportError:
             return False
 
-        out = None
         try:
             with netCDF4.Dataset(file_path, "r") as ds:
                 if var_name is None:
@@ -711,12 +709,11 @@ class GMTEngine:
                             raw_row = var[slice_tuple + (sy_int, slice(x_lo, x_hi + 1))]
                         else:
                             raw_row = var[slice_tuple + (sy_int, slice(None))]
-                        if np.ma.isMaskedArray(raw_row):
-                            last_row = np.asarray(raw_row.filled(np.nan), dtype=np.float32)
-                        else:
-                            last_row = np.asarray(raw_row, dtype=np.float32)
+                        # Gather before converting. Integer arrays cannot be filled with NaN.
+                        selected = raw_row[local_x_idx]
+                        last_row = np.ma.asarray(selected, dtype=np.float32).filled(np.nan)
                         last_sy = sy_int
-                    out[row_out_idx] = last_row[local_x_idx]
+                    out[row_out_idx] = last_row
 
                 with netCDF4.Dataset(target_path, "w", format="NETCDF4_CLASSIC") as dst:
                     dst.Conventions = "CF-1.7"
@@ -746,7 +743,8 @@ class GMTEngine:
                     vz[:] = out
                     finite_mask = np.isfinite(out)
                     if finite_mask.any():
-                        vz.actual_range = [float(out[finite_mask].min()), float(out[finite_mask].max())]
+                        vz.actual_range = [float(out.min(where=finite_mask, initial=np.inf)),
+                                           float(out.max(where=finite_mask, initial=-np.inf))]
                     for attr_name in ("long_name", "standard_name", "units"):
                         if hasattr(var, attr_name):
                             setattr(vz, attr_name, getattr(var, attr_name))
@@ -758,10 +756,6 @@ class GMTEngine:
                 except OSError:
                     pass
             return False
-        finally:
-            if out is not None:
-                del out
-                gc.collect()
 
     def _track_values(self, spec, region, mask_mode):
         # Read packed values through GMT in both the range scan and the plot.
@@ -1417,7 +1411,7 @@ class GMTEngine:
             raise ValueError("Output requires a supported extension: png, pdf, jpg, svg, eps, tif, ps.")
         return base, fmt
 
-    def render(self, config, output_image_path):
+    def render(self, config, output_image_path, *, canvas_pixels=None):
         config = self.resolve_config(config)
         target, fmt = self._output_spec(output_image_path)
         Path(target).parent.mkdir(parents=True, exist_ok=True)
@@ -1441,7 +1435,12 @@ class GMTEngine:
             else:
                 grid = config.grid_spec
         render_cfg = config
-        if config.preview and config.dpi >= 120:
+        if config.preview and canvas_pixels:
+            # Canvas dimensions already include Retina backing scale. Keep the
+            # configured DPI in the document and only cap this rasterization.
+            fit = min(px * 2.54 / cm for px, cm in zip(canvas_pixels, dims))
+            render_cfg = replace(config, dpi=min(config.dpi, max(96, math.ceil(fit))))
+        elif config.preview and config.dpi >= 120:
             if config.projection == "IntMollOcean":
                 render_dpi = min(220, max(config.dpi, 180)) if config.dpi <= 220 else config.dpi
             else:

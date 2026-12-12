@@ -93,6 +93,39 @@ final class GraticuleTests: XCTestCase {
         XCTAssertFalse(stack.canGoForward)
     }
 
+    @MainActor
+    func testPreviewQueueOnlyRunsLatestPendingJob() async {
+        let q = PreviewQueue()
+        var sequence = [Int]()
+        await q.submit {
+            sequence.append(1)
+            await q.submit { sequence.append(2) }
+            await q.submit { sequence.append(3) }
+            sequence.append(4)
+        }
+        XCTAssertEqual(sequence, [1, 4, 3])
+        await q.submit {
+            await q.submit { sequence.append(5) }
+            q.discardPending()
+        }
+        XCTAssertEqual(sequence, [1, 4, 3])
+    }
+
+    func testCanvasKeepsFrameForStyleAndSliceChanges() {
+        var config = PlotConfig()
+        config.region = [10, 12, 20, 25]
+        let initial = CanvasGeometry(config)
+        config.title = "Wind"
+        config.cpt = "haxby"
+        config.sliceIndices = ["time": 1]
+        XCTAssertEqual(CanvasGeometry(config), initial)
+        config.region = [10, 11, 20, 21]
+        XCTAssertNotEqual(CanvasGeometry(config), initial)
+        config.region = initial.region
+        config.projection = "M16c"
+        XCTAssertNotEqual(CanvasGeometry(config), initial)
+    }
+
     func testPlotConfigJSONRoundTrip() throws {
         var cfg = PlotConfig()
         cfg.sourcePath = "/tmp/sample.nc"

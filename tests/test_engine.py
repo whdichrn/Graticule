@@ -463,3 +463,27 @@ def test_categorical_flag_values_detection_and_render(engine, tmp_path):
     assert out_titled.is_file() and out_titled.stat().st_size > 1000
     restored_titled = engine.parse_script_to_config(script_titled, cfg_titled)
     assert restored_titled.colorbar_title == '1'
+
+
+def test_preview_masked_integer_grid(engine, tmp_path):
+    import xarray as xr
+    src = tmp_path / "integer.nc"
+    dst = tmp_path / "preview.nc"
+    values = np.array([[0, 1, -999], [20, 30, 40]], dtype=np.int16)
+    xr.Dataset({"z": (("lat", "lon"), values, {"_FillValue": -999})},
+               coords={"lon": [1., 2., 3.], "lat": [1., 2.]}).to_netcdf(src)
+    assert engine._fast_netcdf_subgrid(str(src) + "?z", None, str(dst))
+    with xr.open_dataset(dst) as preview:
+        np.testing.assert_allclose(preview.z, [[0, 1, np.nan], [20, 30, 40]])
+        np.testing.assert_array_equal(preview.z.actual_range, [0, 40])
+
+
+def test_canvas_limits_preview_only(engine, grids, tmp_path):
+    cfg = replace(config(grids, show_coast=False), dpi=200, preview=True)
+    out = tmp_path / "canvas.png"
+    assert engine.render(cfg, out, canvas_pixels=(800, 650)).dpi == 200
+    with Image.open(out) as im:
+        assert 780 <= im.width < 1000
+    engine.render(replace(cfg, preview=False), out, canvas_pixels=(800, 650))
+    with Image.open(out) as im:
+        assert im.width > 1200
