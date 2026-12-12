@@ -397,27 +397,6 @@ actor RPCClient {
         return try await call(method: "render", params: params)
     }
 
-    func scanRange(
-        sourcePath: String,
-        variableName: String,
-        sliceIndices: [String: Int],
-        region: [Double]?,
-        maskMode: String,
-        symmetric: Bool
-    ) async throws -> RangeResult {
-        var params: [String: Any] = [
-            "source_path": sourcePath,
-            "variable_name": variableName,
-            "slice_indices": sliceIndices,
-            "mask_mode": maskMode,
-            "symmetric": symmetric
-        ]
-        if let region {
-            params["region"] = region
-        }
-        return try await call(method: "scan_range", params: params)
-    }
-
     func selectionRegion(
         u0: Double,
         v0: Double,

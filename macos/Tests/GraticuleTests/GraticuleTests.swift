@@ -126,6 +126,19 @@ final class GraticuleTests: XCTestCase {
         XCTAssertNotEqual(CanvasGeometry(config), initial)
     }
 
+    func testRangeModeOnlyPinsManualValues() {
+        var cfg = PlotConfig()
+        cfg.setRangeMode(.manual, displayedRange: [-1, 3])
+        XCTAssertEqual(cfg.rangeMode, .manual)
+        XCTAssertEqual(cfg.cptRange, [-1, 3])
+        cfg.setRangeMode(.symmetric, displayedRange: [-1, 3])
+        XCTAssertNil(cfg.cptRange)
+        XCTAssertTrue(cfg.symmetricCpt)
+        cfg.setRangeMode(.automatic, displayedRange: [-3, 3])
+        XCTAssertNil(cfg.cptRange)
+        XCTAssertFalse(cfg.symmetricCpt)
+    }
+
     func testPlotConfigJSONRoundTrip() throws {
         var cfg = PlotConfig()
         cfg.sourcePath = "/tmp/sample.nc"
@@ -322,6 +335,19 @@ final class GraticuleTests: XCTestCase {
         let ds = try JSONDecoder().decode(DatasetMeta.self, from: Data(json.utf8))
         let cfg = PlotConfig.defaultConfig(for: ds.variables[0], dataset: ds, previewLOD: true, previewDPI: 90)
         XCTAssertEqual(cfg.colorbarTitle, "")
+
+        var old = cfg
+        old.cpt = "haxby"
+        old.title = "Previous pass"
+        old.region = [1, 2, 3, 4]
+        old.cptRange = [0, 20]
+        var next = cfg
+        next.sourcePath = "/tmp/other.nc"
+        next.inheritStyle(from: old, previous: ds.variables[0], next: ds.variables[0])
+        XCTAssertEqual(next.cpt, old.cpt)
+        XCTAssertEqual(next.cptRange, old.cptRange)
+        XCTAssertEqual(next.region, cfg.region)
+        XCTAssertEqual(next.title, cfg.title)
 
         let cdl = ds.cdlSummary()
         XCTAssertTrue(cdl.contains("netcdf tid {"))

@@ -44,7 +44,6 @@ final class PlotSession: ObservableObject, Identifiable {
     @Published var zoomScale: Double = 1.0
     @Published var interactionMode: InteractionMode = .pan
     @Published var isRendering: Bool = false
-    @Published var isScanningRange: Bool = false
     @Published var errorMessage: String?
     @Published var statusText: String = "Ready"
     @Published var fitRequestToken: Int = 0
@@ -641,6 +640,10 @@ final class WorkspaceManager: ObservableObject {
             previewLOD: environment.defaultPreviewLOD,
             previewDPI: environment.defaultPreviewDPI
         )
+        if let old = target.config,
+           let previous = self.variable(named: old.variableName, inDataset: old.sourcePath) {
+            cfg.inheritStyle(from: old, previous: previous, next: variable)
+        }
         cfg.cnBorderDir = environment.cnBorderDirOverride
 
         if variable.isGeographic {
@@ -810,37 +813,6 @@ final class WorkspaceManager: ObservableObject {
             await applySubregion(inSession: sessionID, region: selected, openInNewTab: newTab)
         } catch {
             source.errorMessage = error.localizedDescription
-        }
-    }
-
-    func scanRange(inSession sessionID: UUID, symmetric: Bool) async {
-        let target = session(for: sessionID)
-        guard let cfg = target.config else { return }
-        target.isScanningRange = true
-        target.statusText = "Scanning data range…"
-        defer { target.isScanningRange = false }
-        do {
-            let res = try await rpc.scanRange(
-                sourcePath: cfg.sourcePath,
-                variableName: cfg.variableName,
-                sliceIndices: cfg.sliceIndices,
-                region: cfg.region,
-                maskMode: cfg.maskMode,
-                symmetric: symmetric
-            )
-            var lo = res.zMin
-            var hi = res.zMax
-            if lo >= hi {
-                lo -= 1.0
-                hi += 1.0
-            }
-            target.config?.cptRange = [lo, hi]
-            target.config?.symmetricCpt = symmetric
-            target.statusText = String(format: "Range: %.4g to %.4g", lo, hi)
-            await target.renderNow()
-        } catch {
-            target.errorMessage = error.localizedDescription
-            target.statusText = "Range scan failed"
         }
     }
 

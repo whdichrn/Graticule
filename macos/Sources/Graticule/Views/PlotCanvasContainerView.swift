@@ -223,7 +223,7 @@ struct PlotCanvasContainerView: View {
 
                 Spacer(minLength: 8)
 
-                if session.isRendering || session.isScanningRange {
+                if session.isRendering {
                     ProgressView()
                         .controlSize(.small)
                 }

@@ -271,6 +271,12 @@ struct ProjectionOption: Codable, Sendable, Equatable, Identifiable {
     var id: String { code }
 }
 
+enum ColorRangeMode: String, CaseIterable {
+    case automatic = "Auto"
+    case symmetric = "Symmetric"
+    case manual = "Manual"
+}
+
 struct PlotConfig: Codable, Sendable, Equatable {
     var gridSpec: String = ""
     var region: [Double]? = nil
@@ -370,6 +376,49 @@ struct PlotConfig: Codable, Sendable, Equatable {
         case cnBorderDir = "cn_border_dir"
     }
 
+    var rangeMode: ColorRangeMode {
+        if cptRange != nil { return .manual }
+        return symmetricCpt ? .symmetric : .automatic
+    }
+
+    mutating func setRangeMode(_ mode: ColorRangeMode, displayedRange: [Double]?) {
+        symmetricCpt = mode == .symmetric
+        cptRange = mode == .manual ? (displayedRange ?? [-1, 1]) : nil
+    }
+
+    mutating func inheritStyle(from old: PlotConfig, previous: VarMeta, next: VarMeta) {
+        // A generic name such as z with no units can describe unrelated fields.
+        let unit = next.units.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard sourcePath != old.sourcePath, previous.name == next.name,
+              !unit.isEmpty, unit == previous.units.trimmingCharacters(in: .whitespacesAndNewlines),
+              previous.isTrack == next.isTrack, previous.isGeographic == next.isGeographic,
+              previous.flagValues == next.flagValues, previous.flagMeanings == next.flagMeanings else { return }
+        cpt = old.cpt
+        cptReverse = old.cptReverse
+        cptContinuous = old.cptContinuous
+        cptLevels = old.cptLevels
+        cptCategorical = old.cptCategorical
+        cptRange = old.cptRange
+        symmetricCpt = old.symmetricCpt
+        interpolation = old.interpolation
+        nanColor = old.nanColor
+        maskMode = old.maskMode
+        maskColor = old.maskColor
+        showCoast = old.showCoast
+        coastResolution = old.coastResolution
+        coastPen = old.coastPen
+        showBorders = old.showBorders
+        borderMode = old.borderMode
+        borderPen = old.borderPen
+        showFrame = old.showFrame
+        frameSides = old.frameSides
+        showGrid = old.showGrid
+        showColorbar = old.showColorbar
+        titleSize = old.titleSize
+        annotationSize = old.annotationSize
+        labelSize = old.labelSize
+    }
+
     /// Signature of all non-region / non-projection visual parameters for Breadcrumb cache validation.
     var styleSignature: String {
         var copy = self
@@ -453,16 +502,6 @@ struct RenderResult: Codable, Sendable, Equatable {
         case hoverGridSize = "hover_grid_size"
         case hoverB64 = "hover_b64"
         case elapsedSec = "elapsed_sec"
-    }
-}
-
-struct RangeResult: Codable, Sendable, Equatable {
-    let zMin: Double
-    let zMax: Double
-
-    enum CodingKeys: String, CodingKey {
-        case zMin = "z_min"
-        case zMax = "z_max"
     }
 }
 

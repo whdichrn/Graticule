@@ -395,6 +395,7 @@ struct PlotInspectorView: View {
                 }
 
                 GMTColorPalettes.gradient(for: currentCpt)
+                    .scaleEffect(x: session.config?.cptReverse == true ? -1 : 1, y: 1)
                     .frame(height: 12)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .overlay(
@@ -497,76 +498,36 @@ struct PlotInspectorView: View {
                 }
             } else {
                 Section("Color Range (-T)") {
-                Toggle("Auto-fit region & slice", isOn: Binding(
-                    get: { session.config?.cptRange == nil },
-                    set: { isAuto in
-                        if isAuto {
-                            session.config?.cptRange = nil
-                        } else {
-                            let resolved = session.currentRender?.resolvedConfig.cptRange ?? [-1.0, 1.0]
-                            session.config?.cptRange = resolved
+                    let mode = session.config?.rangeMode ?? .automatic
+                    let limits = session.config?.cptRange ?? session.currentRender?.resolvedConfig.cptRange
+                    Picker("Range", selection: Binding(
+                        get: { mode },
+                        set: { newMode in
+                            session.config?.setRangeMode(newMode, displayedRange: limits)
+                            session.scheduleRender(delayMs: 150)
                         }
-                        session.scheduleRender(delayMs: 200)
+                    )) {
+                        ForEach(ColorRangeMode.allCases, id: \.self) { option in
+                            Text(option.rawValue).tag(option)
+                        }
                     }
-                ))
-
-                Toggle("Symmetric around zero (±A)", isOn: binding(\.symmetricCpt))
-
-                let displayRange = session.config?.cptRange ?? session.currentRender?.resolvedConfig.cptRange ?? [-1.0, 1.0]
-                HStack {
-                    Text("Min")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        "",
-                        value: Binding(
-                            get: { displayRange[0] },
-                            set: { newMin in
-                                let hi = max(newMin + 1e-6, (session.config?.cptRange ?? displayRange)[1])
-                                session.config?.cptRange = [newMin, hi]
-                            }
-                        ),
-                        format: .number.precision(.fractionLength(0...6)),
-                        prompt: Text("Min")
-                    )
                     .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption.monospacedDigit())
-                    .onSubmit { session.scheduleRender(delayMs: 100) }
+                    .pickerStyle(.segmented)
 
-                    Text("Max")
-                        .foregroundStyle(.secondary)
-                    TextField(
-                        "",
-                        value: Binding(
-                            get: { displayRange[1] },
-                            set: { newMax in
-                                let lo = min(newMax - 1e-6, (session.config?.cptRange ?? displayRange)[0])
-                                session.config?.cptRange = [lo, newMax]
-                            }
-                        ),
-                        format: .number.precision(.fractionLength(0...6)),
-                        prompt: Text("Max")
-                    )
-                    .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption.monospacedDigit())
-                    .onSubmit { session.scheduleRender(delayMs: 100) }
-                }
-
-                HStack {
-                    Button("Scan Range") {
-                        Task { await workspace.scanRange(inSession: session.id, symmetric: false) }
+                    if mode == .manual {
+                        HStack {
+                            rangeField("Min", index: 0)
+                            rangeField("Max", index: 1)
+                        }
+                        if let limits, limits[0] >= limits[1] {
+                            Text("Min must be less than Max.").font(.caption).foregroundStyle(.red)
+                        }
+                    } else if let limits, limits.count == 2 {
+                        Text(String(format: "%.6g  …  %.6g", limits[0], limits[1]))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
-                    .disabled(session.isScanningRange)
-
-                    Spacer()
-
-                    Button("Scan ±A") {
-                        Task { await workspace.scanRange(inSession: session.id, symmetric: true) }
-                    }
-                    .disabled(session.isScanningRange)
                 }
-            }
             }
 
             Section("Labels") {
@@ -649,6 +610,20 @@ struct PlotInspectorView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func rangeField(_ label: String, index: Int) -> some View {
+        TextField(label, value: Binding(
+            get: { session.config?.cptRange?[index] ?? 0 },
+            set: { value in
+                guard var range = session.config?.cptRange, value.isFinite else { return }
+                range[index] = value
+                session.config?.cptRange = range
+                if range[0] < range[1] { session.scheduleRender() }
+            }
+        ), format: .number.precision(.significantDigits(1...10)))
+        .textFieldStyle(.roundedBorder)
+        .font(.caption.monospacedDigit())
     }
 
     private func appendGmtConf(_ pair: String) {
