@@ -27,8 +27,16 @@ from .npz_cache import NETCDF_LOCK, resolve_nc_path
 
 
 def _is_track_spec(spec: str) -> bool:
-    """GMT uses slash-separated NetCDF column names for an XYZ table."""
-    return spec.partition("?")[2].count("/") == 2
+    return bool(_track_columns(spec))
+
+
+def _track_columns(spec: str) -> Tuple[str, ...]:
+    """Parse GMT XYZ columns without splitting group paths or slice indices."""
+    names = spec.partition("?")[2]
+    if "[" in names:
+        return ()
+    parts = names.split("," if "," in names else "/")
+    return tuple(parts) if len(parts) == 3 and all(parts) else ()
 
 
 @dataclass
@@ -759,7 +767,9 @@ class GMTEngine:
 
     def _track_values(self, spec, region, mask_mode):
         # Read packed values through GMT in both the range scan and the plot.
-        args = ["select", spec, "-fg", "-s", "-o2", "--FORMAT_FLOAT_OUT=%.17g"]
+        # Gaps in satellite tracks can emit ">" segment headers. Keep the
+        # numeric stream whitespace-delimited across all segments.
+        args = ["select", spec, "-fg", "-s", "-o2", "--FORMAT_FLOAT_OUT=%.17g", "--IO_SEGMENT_MARKER=B"]
         if region:
             args.append(self._region_flag(region))
         if mask_mode != "none":
@@ -885,7 +895,7 @@ class GMTEngine:
     @staticmethod
     def default_style_for_variable(var_name: str) -> Tuple[str, bool]:
         """Return default (cpt, symmetric) heuristic for a variable name."""
-        name = (var_name or "").lower()
+        name = (var_name or "").rsplit("/", 1)[-1].lower()
         symmetric = any(k in name for k in ("txx", "tyy", "tzz", "txy", "txz", "tyz", "anom", "dov"))
         if symmetric:
             return "polar", True
@@ -974,8 +984,8 @@ class GMTEngine:
         config = replace(config, grid_spec=self._resolve_grid_spec(config.grid_spec), slice_indices=dict(config.slice_indices))
         if config.region is None and _is_track_spec(config.grid_spec):
             from .nc_reader import NetCDFMetadataReader
-            path, columns = config.grid_spec.split("?", 1)
-            track = NetCDFMetadataReader.open(path).variables[columns.split("/")[-1]]
+            path = config.grid_spec.partition("?")[0]
+            track = NetCDFMetadataReader.open(path).variables[_track_columns(config.grid_spec)[-1]]
             if not track.is_track:
                 raise ValueError("Invalid track coordinates.")
             config.region = (*track.x_range, *track.y_range)

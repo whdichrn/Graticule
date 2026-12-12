@@ -2,7 +2,7 @@
 import numpy as np
 import netCDF4
 
-from .gmt_engine import GMTEngine, _is_track_spec
+from .gmt_engine import GMTEngine, _track_columns
 from .npz_cache import NETCDF_LOCK
 
 
@@ -17,13 +17,14 @@ class ValueSampler:
     def sample(self, spec, x, y, geographic, tolerance):
         key = GMTEngine._source_key(spec)
         path, name, indices = GMTEngine._parse_grid_spec(key[0])
+        columns = _track_columns(spec)
         if self.key != key:
             with NETCDF_LOCK, netCDF4.Dataset(path) as ds:
-                if _is_track_spec(spec):
-                    if any(ds[k].ndim != 1 for k in name.split("/")):
+                if columns:
+                    if any(ds[k].ndim != 1 for k in columns):
                         return None
                     axes = tuple(np.ma.asarray(ds[k][:], dtype=float).filled(np.nan)
-                                 for k in name.split("/"))
+                                 for k in columns)
                 else:
                     var = ds[name]
                     if var.ndim != len(indices) + 2:
@@ -35,7 +36,7 @@ class ValueSampler:
                         axes.append((first, last, size))
             self.axes, self.key, self.tile = axes, key, None
 
-        if _is_track_spec(spec):
+        if columns:
             lon, lat, values = self.axes
             dx, dy = tolerance
             if not lon.size or dx <= 0 or dy <= 0:

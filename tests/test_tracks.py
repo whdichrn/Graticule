@@ -107,3 +107,43 @@ def test_hover_grid_reads_selected_slice_and_bounded_tile(grids, tmp_path):
     assert sampler.tile[2].shape == (256, 256)
     assert sampler.sample(spec, -1, -80, True, ()) == values[-1, -1]
     assert sampler.sample(spec, 10, 90, True, ()) is None
+
+
+def test_grouped_tracks_keep_local_axes_and_names(engine, tmp_path):
+    from graticule.backend.sampling import ValueSampler
+
+    path = tmp_path / "grouped passes.nc"
+    xr.Dataset({"height": ("time", [99.])}).to_netcdf(path)
+    for group, value in [("a", 2.), ("a/b", 12.)]:
+        xr.Dataset({
+            "height": ("time", [value, np.nan, value + 2]),
+            "other": ("time_secondary", [5., 6.]),
+        }, coords={
+            "lon_primary": ("time", [170., np.nan, 172.], {"units": "degrees_east"}),
+            "lat_primary": ("time", [-4., np.nan, -2.], {"units": "degrees_north"}),
+            "lon_secondary": ("time_secondary", [10., 12.], {"units": "degrees_east"}),
+            "lat_secondary": ("time_secondary", [40., 42.], {"units": "degrees_north"}),
+        }).to_netcdf(path, mode="a", group=group, encoding={
+            "height": {"dtype": "int16", "scale_factor": 0.01, "_FillValue": 32767}
+        })
+
+    meta = Reader.open(str(path))
+    assert not meta.variables["height"].is_track
+    assert meta.dimensions == {"time": 1, "a/time": 3, "a/time_secondary": 2, "a/b/time": 3, "a/b/time_secondary": 2}
+    assert meta.variables["a/b/other"].x_dim == "a/b/lon_secondary"
+    assert meta.variables["a/b/other"].y_dim == "a/b/lat_secondary"
+    sampler = ValueSampler()
+    for group, value in [("a", 2.), ("a/b", 12.)]:
+        var = meta.variables[group + "/height"]
+        assert var.is_track and var.dimensions == [group + "/time"]
+        spec = Reader.build_gmt_grid_spec(str(path), var, {})
+        assert spec.endswith(f"?{group}/lon_primary,{group}/lat_primary,{group}/height")
+        assert sampler.sample(spec, 170., -4., True, (.1, .1)) == value
+        cfg = PlotConfig(spec, show_coast=False, dpi=72)
+        output = tmp_path / f"group{value}.png"
+        resolved = engine.render(cfg, str(output))
+        assert output.stat().st_size > 100
+        assert resolved.cpt_range == pytest.approx((value, value + 2))
+        script = engine.generate_script(cfg)
+        assert spec in script
+        assert engine.parse_script_to_config(script, cfg).grid_spec == spec

@@ -6,6 +6,7 @@ Parses file metadata, dimensions, coordinates, and variables lazily without load
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 import os
+import netCDF4
 import xarray as xr
 import numpy as np
 
@@ -111,165 +112,181 @@ class NetCDFMetadataReader:
             raise FileNotFoundError(f"File not found: {file_path}")
 
         readable_path = resolve_nc_path(file_path)
-        with NETCDF_LOCK, xr.open_dataset(readable_path, decode_times=True) as ds:
-            dimensions = {str(k): int(v) for k, v in ds.sizes.items()}
+        meta = DatasetMeta(os.path.abspath(file_path), {}, {}, {}, {})
+        with NETCDF_LOCK, netCDF4.Dataset(readable_path) as root:
+            cls._read_group(root, meta)
+        return meta
 
-            # Spatial coordinate arrays are not copied into millions of Python objects.
-            slice_names = set()
-            for da in ds.data_vars.values():
-                if da.ndim >= 2:
-                    slice_names.update(cls._identify_axes(list(da.dims), ds)[2])
+    @classmethod
+    def _read_group(cls, group, meta: DatasetMeta):
+        # All xarray views borrow the same file handle until open() returns.
+        ds = xr.open_dataset(xr.backends.NetCDF4DataStore(group))
+        prefix = group.path.strip("/")
+        if prefix:
+            prefix += "/"
+        else:
+            meta.global_attrs = dict(ds.attrs)
 
-            # Extract only slice coordinates used by sliders
-            dim_coords: Dict[str, List[Any]] = {}
-            for dim_name in slice_names:
-                if dim_name in ds.coords:
-                    coord_vals = ds.coords[dim_name].isel({dim_name: slice(0, 10000)}).values
-                    # If time or datetime, format to readable string
-                    if np.issubdtype(coord_vals.dtype, np.datetime64):
-                        dim_coords[dim_name] = [str(t)[:19] for t in coord_vals]
-                    else:
-                        dim_coords[dim_name] = [
-                            float(x) if isinstance(x, (np.floating, float)) else str(x)
-                            for x in coord_vals
-                        ]
+        dimensions = {str(k): int(v) for k, v in ds.sizes.items()}
+
+        # Spatial coordinate arrays are not copied into millions of Python objects.
+        slice_names = set()
+        for da in ds.data_vars.values():
+            if da.ndim >= 2:
+                slice_names.update(cls._identify_axes(list(da.dims), ds)[2])
+
+        # Extract only slice coordinates used by sliders
+        dim_coords: Dict[str, List[Any]] = {}
+        for dim_name in slice_names:
+            if dim_name in ds.coords:
+                coord_vals = ds.coords[dim_name].isel({dim_name: slice(0, 10000)}).values
+                # If time or datetime, format to readable string
+                if np.issubdtype(coord_vals.dtype, np.datetime64):
+                    dim_coords[dim_name] = [str(t)[:19] for t in coord_vals]
                 else:
-                    dim_coords[dim_name] = list(range(min(10000, dimensions[dim_name])))
+                    dim_coords[dim_name] = [
+                        float(x) if isinstance(x, (np.floating, float)) else str(x)
+                        for x in coord_vals
+                    ]
+            else:
+                dim_coords[dim_name] = list(range(min(10000, dimensions[dim_name])))
 
-            variables: Dict[str, VarMeta] = {}
-            tracks = cls._track_axes(ds)
+        tracks = cls._track_axes(ds)
 
-            # Process all data variables and coordinates that have 2D+ dimensions
-            all_candidate_vars = list(ds.data_vars.items()) + [
-                (k, v) for k, v in ds.coords.items() if v.ndim >= 2
-            ]
+        # Process all data variables and coordinates that have 2D+ dimensions
+        all_candidate_vars = list(ds.data_vars.items()) + [
+            (k, v) for k, v in ds.coords.items() if v.ndim >= 2
+        ]
 
-            for var_name, da in all_candidate_vars:
-                shape = tuple(da.shape)
-                dims = [str(d) for d in da.dims]
-                attrs = dict(da.attrs)
+        for var_name, da in all_candidate_vars:
+            shape = tuple(da.shape)
+            dims = [str(d) for d in da.dims]
+            attrs = dict(da.attrs)
 
-                # Check if it's 2D or higher dimension (eligible for 2D map plot)
-                is_2d_plotable = len(shape) >= 2 and np.issubdtype(da.dtype, np.number)
+            # Check if it's 2D or higher dimension (eligible for 2D map plot)
+            is_2d_plotable = len(shape) >= 2 and np.issubdtype(da.dtype, np.number)
 
-                x_dim, y_dim, slice_dims = cls._identify_axes(dims, ds)
-                x_range = None
-                y_range = None
+            x_dim, y_dim, slice_dims = cls._identify_axes(dims, ds)
+            x_range = None
+            y_range = None
 
-                if x_dim and x_dim in ds.coords:
-                    x_vals = ds.coords[x_dim].values
-                    if len(x_vals) > 0 and np.issubdtype(x_vals.dtype, np.number):
-                        x_range = (float(np.nanmin(x_vals)), float(np.nanmax(x_vals)))
+            if x_dim and x_dim in ds.coords:
+                x_vals = ds.coords[x_dim].values
+                if len(x_vals) > 0 and np.issubdtype(x_vals.dtype, np.number):
+                    x_range = (float(np.nanmin(x_vals)), float(np.nanmax(x_vals)))
 
-                if y_dim and y_dim in ds.coords:
-                    y_vals = ds.coords[y_dim].values
-                    if len(y_vals) > 0 and np.issubdtype(y_vals.dtype, np.number):
-                        y_range = (float(np.nanmin(y_vals)), float(np.nanmax(y_vals)))
+            if y_dim and y_dim in ds.coords:
+                y_vals = ds.coords[y_dim].values
+                if len(y_vals) > 0 and np.issubdtype(y_vals.dtype, np.number):
+                    y_range = (float(np.nanmin(y_vals)), float(np.nanmax(y_vals)))
 
-                unsupported_reason = ""
-                if is_2d_plotable:
-                    if dims[-2:] != [y_dim, x_dim]:
-                        unsupported_reason = "GMT needs the last two dimensions in Y, X order. Transpose this variable before plotting."
-                    for axis in (x_dim, y_dim):
-                        if axis in ds.coords:
-                            vals = np.asarray(ds.coords[axis].values)
-                            if vals.ndim != 1 or not np.issubdtype(vals.dtype, np.number) or vals.size < 2:
-                                unsupported_reason = "GMT requires one-dimensional numeric spatial coordinates with at least two points."
-                            elif not np.isfinite(vals).all() or not np.allclose(np.diff(vals), np.diff(vals)[0], rtol=1e-4, atol=max(1e-8, np.finfo(vals.dtype).eps * max(1.0, float(np.max(np.abs(vals))))*4) if np.issubdtype(vals.dtype, np.floating) else 1e-8):
-                                unsupported_reason = "Irregular or curvilinear coordinates need regridding before GMT plotting."
-                    # A 2D auxiliary lon/lat coordinate means index axes are not geographic.
-                    if any(c.ndim == 2 and str(c.attrs.get("standard_name", c.name)).lower() in ("longitude", "latitude", "lon", "lat") for c in da.coords.values()):
-                        unsupported_reason = "Curvilinear coordinates need regridding before GMT plotting."
-                if unsupported_reason:
-                    is_2d_plotable = False
-                x_units = str(ds[x_dim].attrs.get("units", "")).lower() if x_dim in ds else ""
-                y_units = str(ds[y_dim].attrs.get("units", "")).lower() if y_dim in ds else ""
-                is_geographic = bool((x_dim and x_dim.lower() in {"lon", "longitude", "glon"}) or
-                                     ("degree" in x_units and "degree" in y_units))
+            unsupported_reason = ""
+            if is_2d_plotable:
+                if dims[-2:] != [y_dim, x_dim]:
+                    unsupported_reason = "GMT needs the last two dimensions in Y, X order. Transpose this variable before plotting."
+                for axis in (x_dim, y_dim):
+                    if axis in ds.coords:
+                        vals = np.asarray(ds.coords[axis].values)
+                        if vals.ndim != 1 or not np.issubdtype(vals.dtype, np.number) or vals.size < 2:
+                            unsupported_reason = "GMT requires one-dimensional numeric spatial coordinates with at least two points."
+                        elif not np.isfinite(vals).all() or not np.allclose(np.diff(vals), np.diff(vals)[0], rtol=1e-4, atol=max(1e-8, np.finfo(vals.dtype).eps * max(1.0, float(np.max(np.abs(vals))))*4) if np.issubdtype(vals.dtype, np.floating) else 1e-8):
+                            unsupported_reason = "Irregular or curvilinear coordinates need regridding before GMT plotting."
+                # A 2D auxiliary lon/lat coordinate means index axes are not geographic.
+                if any(c.ndim == 2 and str(c.attrs.get("standard_name", c.name)).lower() in ("longitude", "latitude", "lon", "lat") for c in da.coords.values()):
+                    unsupported_reason = "Curvilinear coordinates need regridding before GMT plotting."
+            if unsupported_reason:
+                is_2d_plotable = False
+            x_units = str(ds[x_dim].attrs.get("units", "")).lower() if x_dim in ds else ""
+            y_units = str(ds[y_dim].attrs.get("units", "")).lower() if y_dim in ds else ""
+            is_geographic = bool((x_dim and x_dim.lower() in {"lon", "longitude", "glon"}) or
+                                 ("degree" in x_units and "degree" in y_units))
+            is_track = False
+            if da.ndim == 1 and da.dtype.kind in "iuf":
+                track = tracks.get(dims[0])
+                if track and var_name not in track[:2]:
+                    x_dim, y_dim, x_range, y_range = track
+                    is_track = is_geographic = True
+                    slice_dims = []
+                elif not track:
+                    unsupported_reason = "A track needs longitude and latitude on the same dimension as the observations."
+            if x_dim and x_range is None and dimensions[x_dim] > 1:
+                x_range = (0.0, float(dimensions[x_dim]-1))
+            if y_dim and y_range is None and dimensions[y_dim] > 1:
+                y_range = (0.0, float(dimensions[y_dim]-1))
+
+            # Check for explicit valid_range or actual_range in attributes
+            v_range = None
+            if "valid_range" in attrs:
+                try:
+                    v_range = (float(attrs["valid_range"][0]), float(attrs["valid_range"][1]))
+                except Exception:
+                    pass
+            elif "actual_range" in attrs:
+                try:
+                    v_range = (float(attrs["actual_range"][0]), float(attrs["actual_range"][1]))
+                except Exception:
+                    pass
+
+            flag_values: List[float] = []
+            flag_meanings: List[str] = []
+            if "flag_values" in attrs:
+                try:
+                    raw_flags = np.atleast_1d(np.asarray(attrs["flag_values"], dtype=float)).ravel()
+                    seen_flags = set()
+                    for fv in raw_flags:
+                        val = float(fv)
+                        if np.isfinite(val) and val not in seen_flags:
+                            seen_flags.add(val)
+                            flag_values.append(val)
+                except Exception:
+                    flag_values = []
+            if "flag_meanings" in attrs:
+                try:
+                    raw_meanings = attrs["flag_meanings"]
+                    if isinstance(raw_meanings, (list, tuple, np.ndarray)):
+                        flag_meanings = [str(m) for m in raw_meanings]
+                    else:
+                        flag_meanings = [tok for tok in str(raw_meanings).split() if tok]
+                except Exception:
+                    flag_meanings = []
+            is_categorical = 2 <= len(flag_values) <= 64
+            if is_categorical and v_range is None:
+                v_range = (float(min(flag_values)), float(max(flag_values)))
+
+            name = prefix + str(var_name)
+            if prefix and is_2d_plotable:
+                is_2d_plotable = False
+                unsupported_reason = "GMT cannot read grids inside NetCDF groups. Export the grid to a root variable first."
+            if is_track and any(len((prefix + k).encode()) >= 64 or "," in k or "," in prefix
+                                for k in (x_dim, y_dim, var_name)):
                 is_track = False
-                if da.ndim == 1 and da.dtype.kind in "iuf":
-                    track = tracks.get(dims[0])
-                    if track and var_name not in track[:2]:
-                        x_dim, y_dim, x_range, y_range = track
-                        is_track = is_geographic = True
-                        slice_dims = []
-                    elif not track:
-                        unsupported_reason = "A track needs longitude and latitude on the same dimension as the observations."
-                if x_dim and x_range is None and dimensions[x_dim] > 1:
-                    x_range = (0.0, float(dimensions[x_dim]-1))
-                if y_dim and y_range is None and dimensions[y_dim] > 1:
-                    y_range = (0.0, float(dimensions[y_dim]-1))
+                unsupported_reason = "GMT track column paths must be under 64 bytes and contain no commas."
 
-                # Check for explicit valid_range or actual_range in attributes
-                v_range = None
-                if "valid_range" in attrs:
-                    try:
-                        v_range = (float(attrs["valid_range"][0]), float(attrs["valid_range"][1]))
-                    except Exception:
-                        pass
-                elif "actual_range" in attrs:
-                    try:
-                        v_range = (float(attrs["actual_range"][0]), float(attrs["actual_range"][1]))
-                    except Exception:
-                        pass
-
-                flag_values: List[float] = []
-                flag_meanings: List[str] = []
-                if "flag_values" in attrs:
-                    try:
-                        raw_flags = np.atleast_1d(np.asarray(attrs["flag_values"], dtype=float)).ravel()
-                        seen_flags = set()
-                        for fv in raw_flags:
-                            val = float(fv)
-                            if np.isfinite(val) and val not in seen_flags:
-                                seen_flags.add(val)
-                                flag_values.append(val)
-                    except Exception:
-                        flag_values = []
-                if "flag_meanings" in attrs:
-                    try:
-                        raw_meanings = attrs["flag_meanings"]
-                        if isinstance(raw_meanings, (list, tuple, np.ndarray)):
-                            flag_meanings = [str(m) for m in raw_meanings]
-                        else:
-                            flag_meanings = [tok for tok in str(raw_meanings).split() if tok]
-                    except Exception:
-                        flag_meanings = []
-                is_categorical = 2 <= len(flag_values) <= 64
-                if is_categorical and v_range is None:
-                    v_range = (float(min(flag_values)), float(max(flag_values)))
-
-                var_meta = VarMeta(
-                    name=str(var_name),
-                    dimensions=dims,
-                    shape=shape,
-                    dtype=str(da.dtype),
-                    attrs=attrs,
-                    is_2d_plotable=is_2d_plotable,
-                    is_track=is_track,
-                    x_dim=x_dim,
-                    y_dim=y_dim,
-                    slice_dims=slice_dims,
-                    x_range=x_range,
-                    y_range=y_range,
-                    v_range=v_range,
-                    flag_values=flag_values,
-                    flag_meanings=flag_meanings,
-                    is_categorical=is_categorical,
-                    is_geographic=is_geographic,
-                    unsupported_reason=unsupported_reason
-                )
-                variables[str(var_name)] = var_meta
-
-            global_attrs = dict(ds.attrs)
-
-            return DatasetMeta(
-                file_path=os.path.abspath(file_path),
-                dimensions=dimensions,
-                dimension_coords=dim_coords,
-                variables=variables,
-                global_attrs=global_attrs
+            meta.variables[name] = VarMeta(
+                name=name,
+                dimensions=[prefix + d for d in dims],
+                shape=shape,
+                dtype=str(da.dtype),
+                attrs=attrs,
+                is_2d_plotable=is_2d_plotable,
+                is_track=is_track,
+                x_dim=prefix + x_dim if x_dim else None,
+                y_dim=prefix + y_dim if y_dim else None,
+                slice_dims=[prefix + d for d in slice_dims],
+                x_range=x_range,
+                y_range=y_range,
+                v_range=v_range,
+                flag_values=flag_values,
+                flag_meanings=flag_meanings,
+                is_categorical=is_categorical,
+                is_geographic=is_geographic,
+                unsupported_reason=unsupported_reason
             )
+
+        meta.dimensions.update({prefix + k: v for k, v in dimensions.items()})
+        meta.dimension_coords.update({prefix + k: v for k, v in dim_coords.items()})
+        for child in group.groups.values():
+            cls._read_group(child, meta)
 
     @classmethod
     def _identify_axes(cls, dims: List[str], ds=None) -> Tuple[Optional[str], Optional[str], List[str]]:
@@ -298,7 +315,10 @@ class NetCDFMetadataReader:
         if var_meta.is_track:
             if slice_indices:
                 raise ValueError("Track observations do not have slice dimensions.")
-            return f"{resolve_nc_path(file_path)}?{var_meta.x_dim}/{var_meta.y_dim}/{var_meta.name}"
+            # GMT uses commas when slashes are part of a group path.
+            separator = "," if "/" in var_meta.name else "/"
+            columns = separator.join((var_meta.x_dim, var_meta.y_dim, var_meta.name))
+            return f"{resolve_nc_path(file_path)}?{columns}"
         if not var_meta.is_2d_plotable:
             raise ValueError(var_meta.unsupported_reason or "Select a numeric 2D grid variable.")
         unknown = set(slice_indices)-set(var_meta.slice_dims)

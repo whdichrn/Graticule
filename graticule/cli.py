@@ -235,7 +235,7 @@ def run_headless_plot(args, meta: DatasetMeta, engine: GMTEngine) -> int:
 
     # Mode B: Headless Render
     if not args.output:
-        args.output = f"{var.name}.png"
+        args.output = var.name.replace("/", "_") + ".png"
 
     print(f"Rendering variable '{var.name}'...")
     print(f"  Projection: -J{config.projection}")
