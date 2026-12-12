@@ -106,7 +106,7 @@ struct PlotCanvasContainerView: View {
         AdaptiveEmptyState(
             "Select a Variable to Plot",
             systemImage: "map",
-            description: "Double-click a plottable grid in the sidebar to render. Single-click any file or variable to inspect metadata."
+            description: "Double-click a plottable variable in the sidebar to render. Single-click any file or variable to inspect metadata."
         ) {
             if let path = inspectedPath {
                 Button("CDL (ncdump -h)") {
@@ -372,7 +372,7 @@ struct RegionBreadcrumbBar: View {
             Button {
                 Task { await session.resetRegionToFullExtent() }
             } label: {
-                Label("Full Grid", systemImage: "arrow.counterclockwise")
+                Label("Full Extent", systemImage: "arrow.counterclockwise")
                     .font(.caption)
             }
             .buttonStyle(.borderless)

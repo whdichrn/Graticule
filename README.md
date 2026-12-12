@@ -6,6 +6,8 @@ Native macOS SwiftUI and Python/GMT 6 viewer and publication-grade cartographic 
 
 - **Native macOS App (`macos/`)**: SwiftUI interface with Liquid Glass styling (including layered `Graticule.icon` app icon) on macOS 26/27, compatible down to macOS 13.0+, multi-tab windows, live Inspector controls, interactive pan/zoom canvas, coordinate hover readout, Path Bar subregion history, and Quick Look-style dataset overview cards.
 - **Format Support**: NetCDF (`.nc`, `.nc4`, `.cdf`), GMT grids (`.grd`), HDF5 (`.h5`, `.hdf`), and NumPy archives (`.npz` with automatic cached NetCDF conversion).
+- **Along-track NetCDF**: Plot numeric 1D observations as colored points when longitude and latitude share their dimension, for example \`lon(time)\`, \`lat(time)\`, and \`value(time)\`. Missing samples leave gaps. Choose \`haxby\` in the palette menu or pass \`-C haxby\` on the CLI.
+- **Drag and Drop**: Drop files onto an existing plot to add them to the sidebar. Double-click a variable to replace the plot or Command-double-click to open it in a new tab.
 - **Large-Grid Performance**: Fast contiguous NetCDF Level-of-Detail (LOD) decimation handles multi-gigabyte global grids in seconds, while **Export Image** always renders from full-resolution source data at publication DPI (300+ DPI).
 - **Interactive Subregion & Polar Presets**: Box-select geographic subregions (drill down in-tab with the Path Bar or open in a new native tab with `⌥`-drag) and jump to Arctic/Antarctic stereographic presets.
 - **Reproducible GMT 6 Modern Mode Workflow**: Inspect, edit, synchronize, or export standalone `gmt` bash scripts at any time.
@@ -34,6 +36,9 @@ graticule dataset.nc -i
 
 # Render a publication PNG
 graticule dataset.nc -v elevation -o map.png -J IntMollOcean -C turbo --mask land --dpi 300
+
+# Plot a satellite track using the Haxby palette
+graticule example.nc -v value -C haxby -o track.png
 
 # Render a regional plot with explicit -R and -T range
 graticule dataset.nc -v temperature -o regional.pdf -R 110/125/18/30 -T -50/50

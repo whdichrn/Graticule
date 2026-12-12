@@ -73,6 +73,13 @@ final class PlotSession: ObservableObject, Identifiable {
         } catch {
             guard myGen == renderGeneration else { return }
             isRendering = false
+            // Never show the previous variable under a new title after a failed selection.
+            if currentRender?.resolvedConfig.variableName != config.variableName ||
+                currentRender?.resolvedConfig.sourcePath != config.sourcePath {
+                currentRender = nil
+                hoverGrid = nil
+                cursorCoord = nil
+            }
             errorMessage = error.localizedDescription
             statusText = "Render failed"
         }
@@ -100,7 +107,8 @@ final class PlotSession: ObservableObject, Identifiable {
                 region: config.region,
                 varName: config.variableName,
                 varAttrs: varMeta?.attrsDictionary ?? ["description": config.variableDescription],
-                isGeographic: config.isGeographic
+                isGeographic: config.isGeographic,
+                isTrack: varMeta?.isTrack == true
             )
             recommendedProjections = options
             if config.projectionMode == "auto", let first = options.first {
@@ -126,7 +134,7 @@ final class PlotSession: ObservableObject, Identifiable {
         await refreshRecommendations()
         if let cfg = config {
             regionHistory.reset(root: RegionEntry(
-                label: "Full Grid",
+                label: "Full Extent",
                 region: cfg.region,
                 projection: cfg.projection,
                 projectionMode: cfg.projectionMode,
@@ -435,7 +443,7 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func openFiles(_ urls: [URL], preferredSessionID: UUID? = nil) async {
+    func openFiles(_ urls: [URL], preferredSessionID: UUID? = nil, isDrop: Bool = false) async {
         await ensureBackendConfigured()
         for (index, url) in urls.enumerated() {
             let standardized = url.standardizedFileURL
@@ -446,14 +454,23 @@ final class WorkspaceManager: ObservableObject {
                     meta = existing
                 } else {
                     meta = try await rpc.openDataset(path: standardized.path)
-                    datasets.append(meta)
+                    if dataset(for: meta.filePath) == nil {
+                        datasets.append(meta)
+                    }
                 }
 
                 let targetSession: PlotSession
-                if index == 0,
-                   let sid = preferredSessionID ?? activeSessionID,
-                   let current = sessions[sid],
-                   current.datasetPath == nil {
+                if isDrop {
+                    // The drop belongs to the receiving workspace even if focus changed
+                    // while reading metadata. Only an empty tab can auto-plot a drop.
+                    guard let sid = preferredSessionID, let current = sessions[sid],
+                          current.datasetPath == nil, current.currentRender == nil,
+                          current.inspectedTarget == nil else { continue }
+                    targetSession = current
+                } else if index == 0,
+                          let sid = preferredSessionID ?? activeSessionID,
+                          let current = sessions[sid],
+                          current.datasetPath == nil {
                     targetSession = current
                 } else if index == 0,
                           let sid = preferredSessionID,
@@ -494,7 +511,7 @@ final class WorkspaceManager: ObservableObject {
                         targetSession.regionHistory = RegionHistoryStack()
                     }
                     if meta.plotableVariables.isEmpty {
-                        targetSession.statusText = "No regular 2D grid found; inspect metadata in Info."
+                        targetSession.statusText = "No plottable grid or track found. See Info for details."
                     } else {
                         targetSession.statusText = "\(meta.plotableVariables.count) plottable variables · Double-click to plot"
                     }
@@ -561,9 +578,9 @@ final class WorkspaceManager: ObservableObject {
         let target: PlotSession = openInNewTab ? spawnNewTab(from: NSApp.keyWindow) : session(for: sessionID)
         target.inspectedTarget = .variable(datasetPath: ds.filePath, variableName: variable.name)
 
-        guard variable.is2DPlotable else {
+        guard variable.isPlottable else {
             target.selectedInspectorTab = .info
-            target.statusText = variable.unsupportedReason.isEmpty ? "Variable is not a 2D plotable grid." : variable.unsupportedReason
+            target.statusText = variable.unsupportedReason.isEmpty ? "Select a numeric grid or track variable." : variable.unsupportedReason
             return
         }
 
@@ -587,7 +604,8 @@ final class WorkspaceManager: ObservableObject {
                 region: cfg.region,
                 varName: variable.name,
                 varAttrs: variable.attrsDictionary,
-                isGeographic: true
+                isGeographic: true,
+                isTrack: variable.isTrack
             ) {
                 target.recommendedProjections = options
                 if let first = options.first {
@@ -602,7 +620,7 @@ final class WorkspaceManager: ObservableObject {
 
         target.config = cfg
         target.regionHistory.reset(root: RegionEntry(
-            label: "Full Grid",
+            label: "Full Extent",
             region: cfg.region,
             projection: cfg.projection,
             projectionMode: cfg.projectionMode,
@@ -634,7 +652,8 @@ final class WorkspaceManager: ObservableObject {
                     region: region,
                     varName: baseConfig.variableName,
                     varAttrs: varMeta?.attrsDictionary ?? ["description": baseConfig.variableDescription],
-                    isGeographic: true
+                    isGeographic: true,
+                    isTrack: varMeta?.isTrack == true
                 ), let first = options.first {
                     nextProjection = first.code
                 }
@@ -676,7 +695,7 @@ final class WorkspaceManager: ObservableObject {
                     return nil
                 }()
                 return RegionEntry(
-                    label: "Full Grid",
+                    label: "Full Extent",
                     region: fullRegion,
                     projection: baseConfig.projection,
                     projectionMode: baseConfig.projectionMode,

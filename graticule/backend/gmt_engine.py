@@ -27,6 +27,11 @@ import numpy as np
 from .npz_cache import resolve_nc_path
 
 
+def _is_track_spec(spec: str) -> bool:
+    """GMT uses slash-separated NetCDF column names for an XYZ table."""
+    return spec.partition("?")[2].count("/") == 2
+
+
 @dataclass
 class PlotConfig:
     """Configuration for rendering a map/grid."""
@@ -92,7 +97,7 @@ class PlotConfig:
 
     def validate(self) -> None:
         if not self.grid_spec:
-            raise ValueError("Select a dataset and a numeric, regularly spaced grid variable.")
+            raise ValueError("Select a numeric grid or track variable.")
         if self.region:
             w, e, s, n = self.region
             if not all(math.isfinite(v) for v in self.region) or e <= w or n <= s:
@@ -165,6 +170,7 @@ class GMTEngine:
         "relief",     # Shaded relief topography
         "topo",       # Sandwell/Smith land/sea topography
         "ocean",      # Ocean bathymetry
+        "haxby",      # Geophysical rainbow
         "gray",       # Grayscale
         "categorical", # Discrete qualitative palette for flag/class grids
     ]
@@ -214,7 +220,8 @@ class GMTEngine:
         cls,
         region: Optional[Tuple[float, float, float, float]] = None,
         var_name: str = "",
-        var_attrs: Optional[Dict[str, Any]] = None
+        var_attrs: Optional[Dict[str, Any]] = None,
+        is_track: bool = False,
     ) -> List[Tuple[str, str, str]]:
         """
         Dynamically recommends cartographic projections based on:
@@ -337,6 +344,14 @@ class GMTEngine:
                     ("Mercator (-JM16c) [Conformal Navigation]", "M16c", "Global"),
                     ("Cartesian Linear (-JX16c/8cd) [Data Space]", "X16c/8cd", "Linear"),
                 ]
+
+        # Keep long, pole-to-pole tracks readable without Mercator stretching.
+        if is_track and dlat > 100:
+            return [
+                ("Equidistant Cylindrical [Along-track]", f"Q{clon:.2f}/16c", "Cylindrical"),
+                (f"Robinson (-JR{clon:.2f}/16c)", f"R{clon:.2f}/16c", "Global"),
+                (f"Mollweide (-JW{clon:.2f}/16c)", f"W{clon:.2f}/16c", "Global"),
+            ]
 
         # Conic projections are singular when their standard parallels are symmetric
         # around the equator. Use a cylindrical map for equatorial regions.
@@ -748,11 +763,32 @@ class GMTEngine:
                 del out
                 gc.collect()
 
+    def _track_values(self, spec, region, mask_mode):
+        # Read packed values through GMT in both the range scan and the plot.
+        args = ["select", spec, "-fg", "-s", "-o2", "--FORMAT_FLOAT_OUT=%.17g"]
+        if region:
+            args.append(self._region_flag(region))
+        if mask_mode != "none":
+            args.extend(["-Dl", "-Nk/s" if mask_mode == "land" else "-Ns/k"])
+        values = np.fromstring(self._run(args).stdout, sep=" ")
+        values = values[np.isfinite(values)]
+        if not values.size:
+            variable = spec.rsplit("/", 1)[-1]
+            raise ValueError(f"No valid track observations for {variable} in this region. Check missing values and masking.")
+        return values
+
     def get_masked_grid_info(self, grid_spec, region, mask_mode):
         key = self._source_key(grid_spec) + (tuple(region) if region else None, mask_mode)
         with self._lock:
             if key in self._grid_info_cache:
                 return self._grid_info_cache[key].copy()
+
+        if _is_track_spec(grid_spec):
+            values = self._track_values(grid_spec, region, mask_mode)
+            info = dict(file=grid_spec, z_min=float(values.min()), z_max=float(values.max()))
+            with self._lock:
+                self._remember(self._grid_info_cache, key, info)
+            return info.copy()
 
         base_info = self.get_grid_info(grid_spec, scan=False)
         scan_source = grid_spec
@@ -917,6 +953,8 @@ class GMTEngine:
         max_ny: int = 1000,
         cell_threshold: int = 3_000_000,
     ):
+        if _is_track_spec(grid_spec):
+            return grid_spec
         info = self.get_grid_info(grid_spec, scan=False)
         r = tuple(region) if region else tuple(info[k] for k in ("x_min", "x_max", "y_min", "y_max"))
         cells = self._estimated_cells(info, r)
@@ -940,13 +978,26 @@ class GMTEngine:
 
     def resolve_config(self, config):
         config = replace(config, grid_spec=self._resolve_grid_spec(config.grid_spec), slice_indices=dict(config.slice_indices))
+        if config.region is None and _is_track_spec(config.grid_spec):
+            from .nc_reader import NetCDFMetadataReader
+            path, columns = config.grid_spec.split("?", 1)
+            track = NetCDFMetadataReader.open(path).variables[columns.split("/")[-1]]
+            if not track.is_track:
+                raise ValueError("Invalid track coordinates.")
+            config.region = (*track.x_range, *track.y_range)
         if config.region is None:
             info = self.get_grid_info(config.grid_spec, scan=False)
             config.region = tuple(info[k] for k in ("x_min", "x_max", "y_min", "y_max"))
         if config.projection_mode == "auto":
-            config.projection = self.get_recommended_projections(config.region, config.variable_name, {"description": config.variable_description})[0][1] if config.is_geographic else "X16c/10c"
+            config.projection = self.get_recommended_projections(
+                config.region, config.variable_name, {"description": config.variable_description},
+                is_track=_is_track_spec(config.grid_spec),
+            )[0][1] if config.is_geographic else "X16c/10c"
         if os.path.isfile(config.cpt): config.cpt = os.path.abspath(config.cpt)
         config.validate()
+        if _is_track_spec(config.grid_spec) and (config.cpt_range or config.cpt_categorical):
+            # A manual palette must not turn a fully missing track into a blank map.
+            self.get_masked_grid_info(config.grid_spec, config.region, config.mask_mode)
         if config.cpt_categorical:
             if config.cpt_range is None:
                 if config.flag_values:
@@ -1191,6 +1242,11 @@ class GMTEngine:
             if out:
                 return out[:64]
 
+        if _is_track_spec(grid):
+            values = np.unique(self._track_values(grid, config.region, config.mask_mode))
+            if values.size > 64:
+                raise ValueError("Categorical mode requires at most 64 distinct track values.")
+            return values.tolist()
         file_path, var_name, slice_tuple = self._parse_grid_spec(grid)
         if os.path.isfile(file_path):
             try:
@@ -1270,7 +1326,7 @@ class GMTEngine:
             else:
                 label = key
             lines.append(f"{key}\t{r}/{g}/{b}\t;{label}")
-        lines.extend(["B\tblack", "F\twhite", f"N\t{config.nan_color}"])
+        lines.extend(["B\tblack", "F\twhite", "N\t-" if _is_track_spec(grid) else f"N\t{config.nan_color}"])
         return "\n".join(lines) + "\n"
 
     def _commands(self, config, target, fmt, grid=None, cat_cpt_path=None):
@@ -1289,6 +1345,9 @@ class GMTEngine:
                 cpt.append("-Z")
             if config.cpt_reverse:
                 cpt.append("-Ic")
+            if _is_track_spec(config.grid_spec):
+                # A transparent NaN entry skips missing point symbols entirely.
+                cpt += ["-M", "--COLOR_NAN=-"]
             cpt = self._merge_options(cpt, config.makecpt_args)
             cmds.append(cpt)
         grid = grid or config.grid_spec
@@ -1296,8 +1355,11 @@ class GMTEngine:
         sectors = self.SECTORS if interrupted else [(None, None, config.region, 0, 0)]
         for clon, width, region, ox, oy in sectors:
             proj = f"W{clon}/{width}c" if interrupted else config.projection
-            args = ["grdimage", grid, self._region_flag(region), f"-J{proj}", cpt_flag, f"-n{config.interpolation}+c",
-                    f"-Xa{5+ox}c", f"-Ya{5+oy}c", f"-E{config.dpi}"]
+            if _is_track_spec(grid):
+                args = ["plot", grid, "-Sc0.09c", "-fg"]
+            else:
+                args = ["grdimage", grid, f"-n{config.interpolation}+c", f"-E{config.dpi}"]
+            args += [self._region_flag(region), f"-J{proj}", cpt_flag, f"-Xa{5+ox}c", f"-Ya{5+oy}c"]
             extra = shlex.split(config.extra_args)
             custom_frame = any(a.startswith("-B") for a in extra)
             frame_config = config
@@ -1360,7 +1422,9 @@ class GMTEngine:
         target, fmt = self._output_spec(output_image_path)
         Path(target).parent.mkdir(parents=True, exist_ok=True)
         dims = self.get_map_dimensions_cm(config.region, config.projection, config.gmt_conf)
-        if config.preview:
+        if _is_track_spec(config.grid_spec):
+            grid = config.grid_spec
+        elif config.preview:
             grid = self._get_or_create_preview_grid(config.grid_spec, config.region)
         else:
             info = self.get_grid_info(config.grid_spec, scan=False)
@@ -1479,8 +1543,9 @@ class GMTEngine:
         baseline_settings = cls._settings(config)
         if any(a[0] == "begin" and len(a) > 2 and a[2] != "ps" for a in commands): baseline_settings["PS_MEDIA"] = "auto"
         custom_settings = parse_gmt_conf(config.gmt_conf)
-        grids = [a for a in commands if a[0] == "grdimage"]
-        if not grids: raise ValueError("No GMT grdimage command was found to synchronize.")
+        grids = [a for a in commands if a[0] == "grdimage" or
+                 (a[0] == "plot" and len(a) > 1 and _is_track_spec(a[1]))]
+        if not grids: raise ValueError("No GMT grid or track command was found to synchronize.")
         interrupted = len(grids) == 6 and any("-JW60/9c" in a for a in grids)
         settings = {}
         config.show_colorbar = any(a[0] == "colorbar" for a in commands)
@@ -1507,9 +1572,10 @@ class GMTEngine:
                         config.cpt_range = tuple(map(float, vals[:2]))
                         if not config.cpt_continuous and len(vals) == 3:
                             config.cpt_levels = int(float(vals[2][:-2]))-1 if vals[2].endswith("+n") else round((config.cpt_range[1]-config.cpt_range[0])/float(vals[2]))
+                    elif _is_track_spec(config.grid_spec) and a in ("-M", "--COLOR_NAN=-"): continue
                     elif a not in ("-D", "-Z", "-I", "-Ic"): extra.append(a)
                 config.makecpt_args = shlex.join(extra)
-            elif module == "grdimage" and args is grids[0]:
+            elif args is grids[0]:
                 old_proj = config.projection
                 old_region = config.region
                 config.show_frame = False
@@ -1517,6 +1583,7 @@ class GMTEngine:
                 config.title = ""
                 extra = []
                 for a in args[2:]:
+                    if module == "plot" and a in ("-Sc0.09c", "-fg"): continue
                     if a.startswith("-J"): config.projection = a[2:]
                     elif a.startswith("-R"): config.region = tuple(map(float, a[2:].split("/")))
                     elif a.startswith("-n"): config.interpolation = a[2]

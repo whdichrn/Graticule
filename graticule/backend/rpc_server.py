@@ -260,6 +260,7 @@ class RPCServer:
                 "dtype": var.dtype,
                 "attrs": [[str(k), str(_to_json_safe(v))] for k, v in var.attrs.items()],
                 "is_2d_plotable": bool(var.is_2d_plotable),
+                "is_track": var.is_track,
                 "x_dim": var.x_dim,
                 "y_dim": var.y_dim,
                 "slice_dims": list(var.slice_dims),
@@ -296,7 +297,9 @@ class RPCServer:
         if not is_geographic:
             projs = [("Cartesian linear", "X16c/10c", "Linear")]
         else:
-            projs = GMTEngine.get_recommended_projections(region_tuple, var_name, var_attrs)
+            projs = GMTEngine.get_recommended_projections(
+                region_tuple, var_name, var_attrs, is_track=bool(params.get("is_track"))
+            )
         return {
             "projections": [
                 {"label": label, "code": code, "category": category}

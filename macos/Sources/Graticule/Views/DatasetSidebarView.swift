@@ -415,7 +415,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     seenIDs.insert(grpID)
                     let grpNode = cachedNode(
                         id: grpID,
-                        kind: .group(datasetPath: dataset.filePath, isPlotableGroup: true, title: "Plottable Grids (\(plotables.count))")
+                        kind: .group(datasetPath: dataset.filePath, isPlotableGroup: true, title: "Plottable Variables (\(plotables.count))")
                     )
                     grpNode.children = plotables.map { variable in
                         let vID = "var:\(dataset.filePath)::\(variable.name)"
@@ -585,7 +585,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     detail: inlineSummary(for: variable),
                     isGroup: false,
                     isDataset: false,
-                    isPlotable: variable.is2DPlotable,
+                    isPlotable: variable.isPlottable,
                     isPlotted: isPlotted,
                     tooltip: tip
                 )
@@ -674,7 +674,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             guard let outlineView else { return }
             switch node.kind {
             case .variable(let dataset, let variable):
-                if variable.is2DPlotable {
+                if variable.isPlottable {
                     Task {
                         await workspace.selectVariable(
                             datasetPath: dataset.filePath,
@@ -742,7 +742,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
 
             case .variable(let dataset, let variable):
                 let ctx = VariableMenuContext(datasetPath: dataset.filePath, variableName: variable.name)
-                if variable.is2DPlotable {
+                if variable.isPlottable {
                     let plotItem = NSMenuItem(title: "Plot in Active Tab", action: #selector(menuPlotActiveTab(_:)), keyEquivalent: "")
                     plotItem.target = self
                     plotItem.representedObject = ctx
@@ -833,9 +833,10 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         }
 
         private func iconName(for variable: VarMeta) -> String {
-            guard variable.is2DPlotable else {
+            guard variable.isPlottable else {
                 return variable.dimensions.count == 1 ? "ruler" : "slider.horizontal.2.square"
             }
+            if variable.isTrack { return "point.3.connected.trianglepath.dotted" }
             if variable.isCategorical {
                 return "square.grid.3x3.topleft.filled"
             }

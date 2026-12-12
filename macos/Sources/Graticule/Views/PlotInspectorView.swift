@@ -366,6 +366,10 @@ struct PlotInspectorView: View {
         }
     }
 
+    private var isTrack: Bool {
+        workspace.variable(named: session.variableName, inDataset: session.datasetPath)?.isTrack == true
+    }
+
     @ViewBuilder
     private var styleInspectorForm: some View {
         Form {
@@ -486,8 +490,8 @@ struct PlotInspectorView: View {
                 let count = session.config?.flagValues.count ?? 0
                 Section("Categorical Flags") {
                     Text(count > 0
-                         ? "Auto-assigning discrete colors for \(count) CF flag values with nearest-neighbor interpolation (-nn)."
-                         : "Assigning distinct qualitative colors per unique value with nearest-neighbor interpolation (-nn).")
+                         ? "Auto-assigning discrete colors for \(count) CF flag values."
+                         : "Assigning distinct qualitative colors per unique value.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -568,7 +572,9 @@ struct PlotInspectorView: View {
             Section("Labels") {
                 TextField("Title", text: binding(\.title))
                 TextField("Colorbar label", text: binding(\.colorbarTitle))
-                TextField("Missing data (NaN)", text: binding(\.nanColor))
+                if !isTrack {
+                    TextField("Missing data (NaN)", text: binding(\.nanColor))
+                }
             }
 
             Section {
@@ -593,20 +599,24 @@ struct PlotInspectorView: View {
                     TextField("Frame sides", text: binding(\.frameSides))
                     TextField("Coast pen", text: binding(\.coastPen))
 
-                    Picker("Grid resampling", selection: binding(\.interpolation)) {
-                        Text("Bicubic").tag("c")
-                        Text("Bilinear").tag("l")
-                        Text("Nearest neighbor").tag("n")
-                        Text("B-spline").tag("b")
+                    if !isTrack {
+                        Picker("Grid resampling", selection: binding(\.interpolation)) {
+                            Text("Bicubic").tag("c")
+                            Text("Bilinear").tag("l")
+                            Text("Nearest neighbor").tag("n")
+                            Text("B-spline").tag("b")
+                        }
                     }
 
                     Stepper("Preview DPI: \(session.config?.dpi ?? 200)", value: binding(\.dpi), in: 72...600, step: 25)
                     Text("Single-panel and subregion previews auto-boost up to 300 DPI for Retina clarity.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
-                    Toggle("Fast preview for large grids", isOn: binding(\.preview))
+                    if !isTrack {
+                        Toggle("Fast preview for large grids", isOn: binding(\.preview))
+                    }
 
-                    TextField("grdimage args", text: binding(\.extraArgs))
+                    TextField(isTrack ? "plot args" : "grdimage args", text: binding(\.extraArgs))
                         .font(.system(.caption, design: .monospaced))
                     TextField("makecpt args", text: binding(\.makecptArgs))
                         .font(.system(.caption, design: .monospaced))
@@ -681,7 +691,7 @@ struct PlotInspectorView: View {
                                 return variable.name
                             }
                             if let isPlotable = groupPlotableFilter {
-                                return isPlotable ? "Plottable Grids" : "Coordinates & Other"
+                                return isPlotable ? "Plottable Variables" : "Coordinates & Other"
                             }
                             return dataset.fileName
                         }()
@@ -717,7 +727,7 @@ struct PlotInspectorView: View {
                                 }
 
                                 HStack(spacing: 6) {
-                                    if let variable, variable.is2DPlotable {
+                                    if let variable, variable.isPlottable {
                                         Button("Plot") {
                                             Task {
                                                 await workspace.selectVariable(
@@ -841,7 +851,7 @@ struct PlotInspectorView: View {
                         if !listedVars.isEmpty {
                             let sectionTitle = groupPlotableFilter == nil
                                 ? "Variables (\(listedVars.count))"
-                                : "\(groupPlotableFilter == true ? "Plottable Grids" : "Coordinates & Other") (\(listedVars.count))"
+                                : "\(groupPlotableFilter == true ? "Plottable Variables" : "Coordinates & Other") (\(listedVars.count))"
                             infoCard(title: sectionTitle) {
                                 ForEach(Array(listedVars.enumerated()), id: \.element.id) { idx, item in
                                     if idx > 0 { Divider() }
@@ -857,7 +867,7 @@ struct PlotInspectorView: View {
                                             VStack(alignment: .leading, spacing: 1) {
                                                 Text(item.name)
                                                     .font(.caption.weight(.medium))
-                                                    .foregroundStyle(item.is2DPlotable ? .primary : .secondary)
+                                                    .foregroundStyle(item.isPlottable ? .primary : .secondary)
                                                 Text("\(item.dtype) [\(item.shape.isEmpty ? "scalar" : item.shapeSummary)]\(item.units.isEmpty ? "" : " · \(item.units)")")
                                                     .font(.caption2)
                                                     .foregroundStyle(.secondary)
@@ -868,7 +878,7 @@ struct PlotInspectorView: View {
                                         }
                                         .buttonStyle(.plain)
 
-                                        if item.is2DPlotable {
+                                        if item.isPlottable {
                                             Button("Plot") {
                                                 Task {
                                                     await workspace.selectVariable(

@@ -176,6 +176,55 @@ final class GraticuleTests: XCTestCase {
         await client.shutdown()
     }
 
+    @MainActor
+    func testTrackDropPreservesPlotUntilVariableSelection() async throws {
+        let workspace = WorkspaceManager.shared
+        let python = try XCTUnwrap(workspace.environment.resolvedPythonPath)
+        try XCTSkipUnless(workspace.environment.resolvedGMTPath != nil && workspace.environment.resolvedSourceRoot != nil,
+                          "Live backend unavailable")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("track_\(UUID()).nc")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let create = Process()
+        create.executableURL = URL(fileURLWithPath: python)
+        create.arguments = ["-B", "-c", """
+            import sys, xarray as xr
+            xr.Dataset({'lon': ('time', [359., 0., 1.]), 'lat': ('time', [-2., 0., 2.]),
+                        'value': ('time', [1., 2., 3.])}).to_netcdf(sys.argv[1])
+            """, file.path]
+        try create.run()
+        create.waitUntilExit()
+        XCTAssertEqual(create.terminationStatus, 0)
+
+        let id = workspace.createOrClaimInitialSessionID()
+        let session = workspace.session(for: id)
+        defer {
+            workspace.unregisterSession(id: id)
+            workspace.datasets.removeAll()
+        }
+        session.datasetPath = "/original.nc"
+        session.variableName = "sst"
+        session.config = PlotConfig(sourcePath: "/original.nc", variableName: "sst")
+        session.inspectedTarget = .variable(datasetPath: "/original.nc", variableName: "sst")
+        session.zoomScale = 2
+        let original = session.config
+        await workspace.openFiles([file, file], preferredSessionID: id, isDrop: true)
+        XCTAssertEqual(workspace.sessionOrder, [id])
+        XCTAssertEqual(session.config, original)
+        XCTAssertEqual(session.inspectedTarget, .variable(datasetPath: "/original.nc", variableName: "sst"))
+        XCTAssertEqual(session.zoomScale, 2)
+        XCTAssertEqual(workspace.datasets.count, 1)
+        let dataset = try XCTUnwrap(workspace.datasets.first, session.errorMessage ?? "")
+        XCTAssertEqual(dataset.plotableVariables.map(\.name), ["value"])
+        XCTAssertTrue(dataset.plotableVariables.first?.isTrack == true)
+        XCTAssertTrue(GMTColorPalettes.builtInNames.contains("haxby"))
+
+        await workspace.selectVariable(datasetPath: dataset.filePath, varName: "value", inSession: id, openInNewTab: false)
+        XCTAssertEqual(session.config?.sliceIndices, [:])
+        XCTAssertEqual(session.currentRender?.resolvedConfig.cptRange, [1, 3], session.errorMessage ?? "")
+        XCTAssertEqual(workspace.sessionOrder, [id])
+        await workspace.rpc.shutdown()
+    }
+
     func testProjectionCenterMeridianAndCartesianLabels() {
         XCTAssertTrue(ProjectionCenterHelper.supportsCentralMeridian("R0/16c"))
         XCTAssertTrue(ProjectionCenterHelper.supportsCentralMeridian("Q16c"))

@@ -20,6 +20,7 @@ class VarMeta:
     dtype: str
     attrs: Dict[str, Any] = field(default_factory=dict)
     is_2d_plotable: bool = False
+    is_track: bool = False
 
     # Identified axis dimensions
     x_dim: Optional[str] = None
@@ -36,6 +37,10 @@ class VarMeta:
     flag_values: List[float] = field(default_factory=list)
     flag_meanings: List[str] = field(default_factory=list)
     is_categorical: bool = False
+
+    @property
+    def is_plottable(self) -> bool:
+        return self.is_2d_plotable or self.is_track
 
     @property
     def display_title(self) -> str:
@@ -61,6 +66,43 @@ class NetCDFMetadataReader:
     # Common coordinate keywords for geographic / cartesian identification
     X_KEYWORDS = {"lon", "longitude", "x", "glon", "xdim", "rlon"}
     Y_KEYWORDS = {"lat", "latitude", "y", "glat", "ydim", "rlat"}
+
+    @staticmethod
+    def _track_axes(ds):
+        """Find paired geographic coordinates sharing one observation dimension."""
+        axes = {}
+        for name, var in ds.variables.items():
+            if var.ndim != 1 or var.dtype.kind not in "iuf":
+                continue
+            standard = str(var.attrs.get("standard_name", "")).lower()
+            units = str(var.attrs.get("units", "")).lower()
+            if name.lower() in ("lon", "longitude") or standard == "longitude" or units in ("degrees_east", "degree_east"):
+                axis = "lon"
+            elif name.lower() in ("lat", "latitude") or standard == "latitude" or units in ("degrees_north", "degree_north"):
+                axis = "lat"
+            else:
+                continue
+            axes.setdefault(var.dims[0], {}).setdefault(axis, []).append(name)
+
+        tracks = {}
+        for dim, pair in axes.items():
+            if len(pair.get("lon", [])) != 1 or len(pair.get("lat", [])) != 1:
+                continue
+            x, y = pair["lon"][0], pair["lat"][0]
+            lon, lat = ds[x].values, ds[y].values
+            valid = np.isfinite(lon) & np.isfinite(lat) & (np.abs(lat) <= 90)
+            if not valid.any():
+                continue
+            lon, lat = lon[valid].astype(float), lat[valid].astype(float)
+            # Keep tracks crossing Greenwich or the antimeridian together.
+            lon = min((lon % 360, (lon + 180) % 360 - 180), key=np.ptp)
+            w, e, s, n = map(float, (lon.min(), lon.max(), lat.min(), lat.max()))
+            pad = max(0.01, 0.04 * max(e - w, n - s))
+            # Leave room for a vertical track, without spanning more than a globe.
+            width = min(360, max(e - w + 2 * pad, (n - s) / 2))
+            dx = (width - (e - w)) / 2
+            tracks[dim] = (x, y, (w - dx, e + dx), (max(-90, s - pad), min(90, n + pad)))
+        return tracks
 
     @classmethod
     def open(cls, file_path: str) -> DatasetMeta:
@@ -96,6 +138,7 @@ class NetCDFMetadataReader:
                     dim_coords[dim_name] = list(range(min(10000, dimensions[dim_name])))
 
             variables: Dict[str, VarMeta] = {}
+            tracks = cls._track_axes(ds)
 
             # Process all data variables and coordinates that have 2D+ dimensions
             all_candidate_vars = list(ds.data_vars.items()) + [
@@ -144,6 +187,15 @@ class NetCDFMetadataReader:
                 y_units = str(ds[y_dim].attrs.get("units", "")).lower() if y_dim in ds else ""
                 is_geographic = bool((x_dim and x_dim.lower() in {"lon", "longitude", "glon"}) or
                                      ("degree" in x_units and "degree" in y_units))
+                is_track = False
+                if da.ndim == 1 and da.dtype.kind in "iuf":
+                    track = tracks.get(dims[0])
+                    if track and var_name not in track[:2]:
+                        x_dim, y_dim, x_range, y_range = track
+                        is_track = is_geographic = True
+                        slice_dims = []
+                    elif not track:
+                        unsupported_reason = "A track needs longitude and latitude on the same dimension as the observations."
                 if x_dim and x_range is None and dimensions[x_dim] > 1:
                     x_range = (0.0, float(dimensions[x_dim]-1))
                 if y_dim and y_range is None and dimensions[y_dim] > 1:
@@ -195,6 +247,7 @@ class NetCDFMetadataReader:
                     dtype=str(da.dtype),
                     attrs=attrs,
                     is_2d_plotable=is_2d_plotable,
+                    is_track=is_track,
                     x_dim=x_dim,
                     y_dim=y_dim,
                     slice_dims=slice_dims,
@@ -244,7 +297,11 @@ class NetCDFMetadataReader:
 
     @staticmethod
     def build_gmt_grid_spec(file_path: str, var_meta: VarMeta, slice_indices: Dict[str, int]) -> str:
-        """GMT indexes leading non-spatial dimensions only, e.g. ?temp[2,1]."""
+        """Build a GMT NetCDF table (?lon/lat/value) or grid (?temp[2,1]) source."""
+        if var_meta.is_track:
+            if slice_indices:
+                raise ValueError("Track observations do not have slice dimensions.")
+            return f"{resolve_nc_path(file_path)}?{var_meta.x_dim}/{var_meta.y_dim}/{var_meta.name}"
         if not var_meta.is_2d_plotable:
             raise ValueError(var_meta.unsupported_reason or "Select a numeric 2D grid variable.")
         unknown = set(slice_indices)-set(var_meta.slice_dims)

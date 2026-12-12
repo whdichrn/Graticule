@@ -76,7 +76,7 @@ def print_dataset_info(meta: DatasetMeta) -> None:
     """Prints formatted dataset metadata to stdout."""
     print("=" * 72)
     print(f"Dataset File: {meta.file_path}")
-    print(f"Variables:    {len(meta.variables)} total ({sum(1 for v in meta.variables.values() if v.is_2d_plotable)} plottable)")
+    print(f"Variables:    {len(meta.variables)} total ({sum(1 for v in meta.variables.values() if v.is_plottable)} plottable)")
     print("=" * 72)
 
     print("\nDimensions:")
@@ -88,9 +88,9 @@ def print_dataset_info(meta: DatasetMeta) -> None:
                 coord_sample = f" [from {c[0]} to {c[-1]}]"
         print(f"  - {dim_name:<16}: {size:>8}{coord_sample}")
 
-    print("\nVariables (2D plottable marked with *):")
+    print("\nVariables (plottable marked with *):")
     for var_name, var in meta.variables.items():
-        star = "* " if var.is_2d_plotable else "  "
+        star = "* " if var.is_plottable else "  "
         dims_str = f"({', '.join(var.dimensions)})"
         shape_str = f"{var.shape}"
         units_str = f" [{var.attrs.get('units', '')}]" if "units" in var.attrs else ""
@@ -113,9 +113,9 @@ def run_headless_plot(args, meta: DatasetMeta, engine: GMTEngine) -> int:
     # 1. Determine target variable
     var_name = args.variable
     if not var_name:
-        # Pick the first 2D plottable variable
+        # Pick the first plottable variable
         for v in meta.variables.values():
-            if v.is_2d_plotable:
+            if v.is_plottable:
                 var_name = v.name
                 break
 
@@ -123,14 +123,14 @@ def run_headless_plot(args, meta: DatasetMeta, engine: GMTEngine) -> int:
         print(f"Error: Variable '{var_name}' not found in dataset.", file=sys.stderr)
         print("Available variables:", file=sys.stderr)
         for v in meta.variables.values():
-            if v.is_2d_plotable:
+            if v.is_plottable:
                 print(f"  - {v.name}", file=sys.stderr)
         return 1
 
     var = meta.variables[var_name]
 
-    if not var.is_2d_plotable:
-        raise ValueError(var.unsupported_reason or "Variable is not a numeric 2D grid.")
+    if not var.is_plottable:
+        raise ValueError(var.unsupported_reason or "Variable is not a numeric grid or track.")
 
     # 2. Slice indices
     slice_indices = parse_slice_string(args.slice) if args.slice else {}
@@ -147,7 +147,7 @@ def run_headless_plot(args, meta: DatasetMeta, engine: GMTEngine) -> int:
     projection = args.projection
     if not projection:
         # Use intelligent projection recommender
-        projs = GMTEngine.get_recommended_projections(region, var.name, var.attrs)
+        projs = GMTEngine.get_recommended_projections(region, var.name, var.attrs, is_track=var.is_track)
         projection = projs[0][1] if var.is_geographic else "X16c/10c"
 
     # 5. Determine CPT & range
@@ -289,7 +289,7 @@ Examples:
     # Cartographic Parameters
     parser.add_argument("-R", "--region", default=None, help="Bounding box: west/east/south/north (e.g. 110/125/18/30)")
     parser.add_argument("-J", "--projection", default=None, help="GMT projection code or 'IntMollOcean' (e.g. Q16c, M16c, IntMollOcean)")
-    parser.add_argument("-C", "--cpt", default=None, help="Colormap palette name (e.g. turbo, rainbow, polar, seis, batlow)")
+    parser.add_argument("-C", "--cpt", default=None, help="Colormap palette name (e.g. turbo, haxby, rainbow, polar, seis, batlow)")
     parser.add_argument("-T", "--range", default=None, help="Data range: min/max (e.g. -50/50)")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("-Z", "--continuous", action="store_true", default=True, help="Continuous CPT (default; GMT makecpt -Z)")

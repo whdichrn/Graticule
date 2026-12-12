@@ -359,7 +359,8 @@ actor RPCClient {
         region: [Double]?,
         varName: String,
         varAttrs: [String: String],
-        isGeographic: Bool
+        isGeographic: Bool,
+        isTrack: Bool = false
     ) async throws -> [ProjectionOption] {
         struct Wrapper: Decodable {
             let projections: [ProjectionOption]
@@ -367,7 +368,8 @@ actor RPCClient {
         var params: [String: Any] = [
             "var_name": varName,
             "var_attrs": varAttrs,
-            "is_geographic": isGeographic
+            "is_geographic": isGeographic,
+            "is_track": isTrack
         ]
         if let region {
             params["region"] = region

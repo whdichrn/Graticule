@@ -176,7 +176,7 @@ struct GraticuleApp: App {
                 }
                 .keyboardShortcut("]", modifiers: .command)
 
-                Button("Reset to Full Grid") {
+                Button("Reset to Full Extent") {
                     post(.fullExtent)
                 }
                 .keyboardShortcut("0", modifiers: [.command, .shift])

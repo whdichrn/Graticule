@@ -106,6 +106,8 @@ struct VarMeta: Codable, Sendable, Equatable, Identifiable {
     let dtype: String
     let attrs: [KeyValueAttr]
     let is2DPlotable: Bool
+    let isTrack: Bool
+    var isPlottable: Bool { is2DPlotable || isTrack }
     let xDim: String?
     let yDim: String?
     let sliceDims: [String]
@@ -142,6 +144,7 @@ struct VarMeta: Codable, Sendable, Equatable, Identifiable {
         case dtype
         case attrs
         case is2DPlotable = "is_2d_plotable"
+        case isTrack = "is_track"
         case xDim = "x_dim"
         case yDim = "y_dim"
         case sliceDims = "slice_dims"
@@ -166,6 +169,7 @@ struct VarMeta: Codable, Sendable, Equatable, Identifiable {
         dtype = try c.decode(String.self, forKey: .dtype)
         attrs = try c.decode([KeyValueAttr].self, forKey: .attrs)
         is2DPlotable = try c.decode(Bool.self, forKey: .is2DPlotable)
+        isTrack = try c.decodeIfPresent(Bool.self, forKey: .isTrack) ?? false
         xDim = try c.decodeIfPresent(String.self, forKey: .xDim)
         yDim = try c.decodeIfPresent(String.self, forKey: .yDim)
         sliceDims = try c.decode([String].self, forKey: .sliceDims)
@@ -193,11 +197,11 @@ struct DatasetMeta: Codable, Sendable, Equatable, Identifiable {
     var id: String { filePath }
 
     var plotableVariables: [VarMeta] {
-        variables.filter(\.is2DPlotable)
+        variables.filter(\.isPlottable)
     }
 
     var nonPlotableVariables: [VarMeta] {
-        variables.filter { !$0.is2DPlotable }
+        variables.filter { !$0.isPlottable }
     }
 
     func cdlSummary() -> String {
@@ -546,7 +550,7 @@ enum GMTColorPalettes {
         "panoply", "turbo", "rainbow", "seis", "polar",
         "jet", "vik", "roma", "batlow", "viridis",
         "plasma", "magma", "inferno", "relief", "topo",
-        "ocean", "gray", "categorical"
+        "ocean", "haxby", "gray", "categorical"
     ]
 
     static func gradient(for name: String) -> LinearGradient {
@@ -576,6 +580,15 @@ enum GMTColorPalettes {
             stops = [Color(red: 0.05, green: 0.03, blue: 0.53), Color(red: 0.49, green: 0.01, blue: 0.66), Color(red: 0.8, green: 0.28, blue: 0.47), Color(red: 0.97, green: 0.58, blue: 0.25), Color(red: 0.94, green: 0.98, blue: 0.13)]
         case "relief", "topo":
             stops = [Color(red: 0.05, green: 0.22, blue: 0.55), Color(red: 0.25, green: 0.62, blue: 0.85), Color(red: 0.2, green: 0.62, blue: 0.3), Color(red: 0.85, green: 0.75, blue: 0.45), .white]
+        case "haxby":
+            // Sampled at equal intervals from GMT's haxby CPT.
+            stops = [
+                (10, 0, 121), (0, 23, 211), (22, 164, 253),
+                (103, 231, 231), (189, 250, 165), (250, 205, 98),
+                (242, 83, 81), (246, 181, 177), (255, 254, 253)
+            ].map { rgb in
+                Color(red: Double(rgb.0) / 255, green: Double(rgb.1) / 255, blue: Double(rgb.2) / 255)
+            }
         case "ocean":
             stops = [Color(red: 0.02, green: 0.06, blue: 0.22), Color(red: 0.04, green: 0.25, blue: 0.52), Color(red: 0.13, green: 0.55, blue: 0.75), Color(red: 0.58, green: 0.88, blue: 0.92)]
         case "magma":
