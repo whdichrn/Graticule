@@ -11,14 +11,14 @@ enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
 
 enum InspectTarget: Equatable, Hashable, Sendable {
     case dataset(String)
-    case group(datasetPath: String, isPlotable: Bool)
+    case group(datasetPath: String, isPlotable: Bool, groupPath: String = "")
     case variable(datasetPath: String, variableName: String)
 
     var datasetPath: String {
         switch self {
         case .dataset(let path):
             return path
-        case .group(let path, _):
+        case .group(let path, _, _):
             return path
         case .variable(let path, _):
             return path
@@ -34,9 +34,14 @@ enum InspectTarget: Equatable, Hashable, Sendable {
         }
     }
 
+    var groupPath: String? {
+        if case .group(_, _, let path) = self { return path }
+        return nil
+    }
+
     var isPlotableGroup: Bool? {
         switch self {
-        case .group(_, let isPlotable):
+        case .group(_, let isPlotable, _):
             return isPlotable
         case .dataset, .variable:
             return nil
@@ -123,6 +128,8 @@ struct VarMeta: Codable, Sendable, Equatable, Identifiable {
     let defaultSymmetric: Bool
 
     var id: String { name }
+    var groupPath: String { name.lastIndex(of: "/").map { String(name[..<$0]) } ?? "" }
+    var shortName: String { String(name.split(separator: "/").last ?? "") }
 
     var units: String {
         attrs.first(where: { $0.key == "units" })?.value ?? ""
@@ -374,6 +381,10 @@ struct PlotConfig: Codable, Sendable, Equatable {
         case borderMode = "border_mode"
         case borderPen = "border_pen"
         case cnBorderDir = "cn_border_dir"
+    }
+
+    var exportName: String {
+        variableName.isEmpty ? "map" : variableName.replacingOccurrences(of: "/", with: "_")
     }
 
     var rangeMode: ColorRangeMode {

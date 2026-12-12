@@ -514,18 +514,14 @@ struct PlotInspectorView: View {
                     .labelsHidden()
                     .pickerStyle(.segmented)
 
-                    if mode == .manual {
-                        HStack {
-                            rangeField("Min", index: 0)
-                            rangeField("Max", index: 1)
-                        }
-                        if let limits, limits[0] >= limits[1] {
-                            Text("Min must be less than Max.").font(.caption).foregroundStyle(.red)
-                        }
-                    } else if let limits, limits.count == 2 {
-                        Text(String(format: "%.6g  …  %.6g", limits[0], limits[1]))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
+                    // Keep the same row and its sizing in every mode, even during a scan.
+                    HStack(spacing: 8) {
+                        rangeField("Min", index: 0, limits: limits)
+                        rangeField("Max", index: 1, limits: limits)
+                    }
+                    .disabled(mode != .manual)
+                    if mode == .manual, let limits, limits.count == 2, limits[0] >= limits[1] {
+                        Text("Min must be less than Max.").font(.caption).foregroundStyle(.red)
                     }
                 }
             }
@@ -612,11 +608,12 @@ struct PlotInspectorView: View {
         .formStyle(.grouped)
     }
 
-    private func rangeField(_ label: String, index: Int) -> some View {
-        TextField(label, value: Binding(
-            get: { session.config?.cptRange?[index] ?? 0 },
+    private func rangeField(_ label: String, index: Int, limits: [Double]?) -> some View {
+        TextField(label, value: Binding<Double?>(
+            get: { limits?.count == 2 ? limits?[index] : nil },
             set: { value in
-                guard var range = session.config?.cptRange, value.isFinite else { return }
+                guard var range = session.config?.cptRange, range.count == 2,
+                      let value, value.isFinite else { return }
                 range[index] = value
                 session.config?.cptRange = range
                 if range[0] < range[1] { session.scheduleRender() }
@@ -624,6 +621,7 @@ struct PlotInspectorView: View {
         ), format: .number.precision(.significantDigits(1...10)))
         .textFieldStyle(.roundedBorder)
         .font(.caption.monospacedDigit())
+        .frame(minWidth: 0, maxWidth: .infinity)
     }
 
     private func appendGmtConf(_ pair: String) {
@@ -666,6 +664,7 @@ struct PlotInspectorView: View {
                                 return variable.name
                             }
                             if let isPlotable = groupPlotableFilter {
+                                if let group = activeTarget?.groupPath, !group.isEmpty { return group }
                                 return isPlotable ? "Plottable Variables" : "Coordinates & Other"
                             }
                             return dataset.fileName
@@ -818,7 +817,7 @@ struct PlotInspectorView: View {
                         let listedVars: [VarMeta] = {
                             guard variable == nil else { return [] }
                             if let isPlotable = groupPlotableFilter {
-                                return isPlotable ? dataset.plotableVariables : dataset.nonPlotableVariables
+                                return dataset.variables.filter { $0.isPlottable == isPlotable && $0.groupPath == activeTarget?.groupPath }
                             }
                             return dataset.variables
                         }()

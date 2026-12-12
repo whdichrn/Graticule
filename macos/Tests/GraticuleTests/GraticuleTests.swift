@@ -1,3 +1,4 @@
+import SwiftUI
 import Foundation
 import XCTest
 @testable import Graticule
@@ -387,5 +388,87 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(groupTarget.datasetPath, "/tmp/tid.nc")
         XCTAssertNil(groupTarget.variableName)
         XCTAssertEqual(groupTarget.isPlotableGroup, true)
+    }
+
+    @MainActor
+    func testSidebarSelectionAndCloseShortcut() async throws {
+        _ = NSApplication.shared
+        let workspace = WorkspaceManager.shared
+        let id = workspace.createOrClaimInitialSessionID()
+        let session = workspace.session(for: id)
+        defer {
+            workspace.unregisterSession(id: id)
+            workspace.datasets.removeAll()
+        }
+        let tracks = try ["ka", "ku"].map { group in
+            let json = """
+            {"name":"\(group)/alt","display_title":"Altitude","dimensions":["\(group)/time"],
+             "shape":[3],"dtype":"float64","attrs":[],"is_2d_plotable":false,"is_track":true,
+             "slice_dims":[],"is_geographic":true,"unsupported_reason":"","default_cpt":"turbo","default_symmetric":false}
+            """
+            return try JSONDecoder().decode(VarMeta.self, from: Data(json.utf8))
+        }
+        XCTAssertEqual(tracks.map(\.shortName), ["alt", "alt"])
+        workspace.datasets = ["a", "b", "c"].map {
+            DatasetMeta(filePath: "/\($0).nc", fileName: "\($0).nc",
+                        dimensions: [:], dimensionCoords: [:], globalAttrs: [], variables: $0 == "a" ? tracks : [])
+        }
+        session.datasetPath = "/b.nc"
+        session.config = PlotConfig(sourcePath: "/b.nc")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 450),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let host = NSHostingView(rootView: DatasetSidebarView(workspace: workspace, session: session))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func outline(in view: NSView) -> NSOutlineView? {
+            if let table = view as? NSOutlineView { return table }
+            return view.subviews.lazy.compactMap { outline(in: $0) }.first
+        }
+        let table = try XCTUnwrap(outline(in: host))
+        XCTAssertTrue(table.allowsMultipleSelection)
+        // a, ka, ku, b, c. Both groups start collapsed.
+        XCTAssertEqual(table.numberOfRows, 5)
+        table.selectRowIndexes([2], byExtendingSelection: false)
+        await Task.yield()
+        XCTAssertEqual(session.inspectedTarget?.groupPath, "ku")
+        table.expandItem(table.item(atRow: 2))
+        XCTAssertEqual(table.numberOfRows, 6)
+        table.selectRowIndexes(IndexSet(0...3), byExtendingSelection: false)
+        table.selectRowIndexes([5], byExtendingSelection: true)
+        await Task.yield()
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(table.selectedRowIndexes, [0, 1, 2, 3, 5])
+        let delete = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+            modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}",
+            isARepeat: false, keyCode: 51))
+        window.makeFirstResponder(nil)
+        XCTAssertFalse(table.performKeyEquivalent(with: delete))
+        XCTAssertEqual(workspace.datasets.count, 3)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        XCTAssertTrue(window.performKeyEquivalent(with: delete))
+        XCTAssertEqual(workspace.datasets.map(\.filePath), ["/b.nc"])
+        XCTAssertEqual(session.config?.sourcePath, "/b.nc")
+        workspace.closeDatasets(paths: ["/b.nc"])
+        XCTAssertNil(session.config)
+    }
+
+    @MainActor
+    func testStyleInspectorWidthAcrossRangeModes() {
+        _ = NSApplication.shared
+        let session = PlotSession()
+        session.selectedInspectorTab = .style
+        session.config = PlotConfig(variableName: "group/value")
+        XCTAssertEqual(session.config?.exportName, "group_value")
+        let host = NSHostingView(rootView: PlotInspectorView(workspace: .shared, session: session))
+        host.frame = NSRect(x: 0, y: 0, width: 295, height: 900)
+        host.layoutSubtreeIfNeeded()
+        let initialWidth = host.fittingSize.width
+        XCTAssertGreaterThan(initialWidth, 0)
+        for mode in [ColorRangeMode.manual, .symmetric, .automatic] {
+            session.config?.setRangeMode(mode, displayedRange: [-123456.789012, 987654.321098])
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize.width, initialWidth, accuracy: 0.5)
+        }
     }
 }

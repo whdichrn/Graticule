@@ -81,7 +81,7 @@ struct DatasetSidebarView: View {
 private final class OutlineNode: NSObject {
     enum Kind {
         case dataset(DatasetMeta)
-        case group(datasetPath: String, isPlotableGroup: Bool, title: String)
+        case group(datasetPath: String, isPlotableGroup: Bool, groupPath: String, title: String)
         case variable(dataset: DatasetMeta, variable: VarMeta)
     }
 
@@ -94,12 +94,12 @@ private final class OutlineNode: NSObject {
         self.kind = kind
     }
 
-    var target: InspectTarget? {
+    var target: InspectTarget {
         switch kind {
         case .dataset(let ds):
             return .dataset(ds.filePath)
-        case .group(let path, let isPlotableGroup, _):
-            return .group(datasetPath: path, isPlotable: isPlotableGroup)
+        case .group(let path, let isPlotableGroup, let groupPath, _):
+            return .group(datasetPath: path, isPlotable: isPlotableGroup, groupPath: groupPath)
         case .variable(let ds, let v):
             return .variable(datasetPath: ds.filePath, variableName: v.name)
         }
@@ -108,8 +108,22 @@ private final class OutlineNode: NSObject {
 
 private final class KeyHandlingOutlineView: NSOutlineView {
     var onReturnPressed: (() -> Void)?
+    var onCloseSelection: (() -> Void)?
+
+    private func handleCloseShortcut(_ event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, numberOfSelectedRows > 0,
+              event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
+              event.keyCode == 51 || event.keyCode == 117 else { return false }
+        if !event.isARepeat { onCloseSelection?() }
+        return true
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        handleCloseShortcut(event) || super.performKeyEquivalent(with: event)
+    }
 
     override func keyDown(with event: NSEvent) {
+        if handleCloseShortcut(event) { return }
         if event.keyCode == 36 || event.keyCode == 76 {
             onReturnPressed?()
             return
@@ -285,7 +299,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         outlineView.rowHeight = 26
         outlineView.intercellSpacing = NSSize(width: 0, height: 2)
         outlineView.indentationPerLevel = 14
-        outlineView.allowsMultipleSelection = false
+        outlineView.allowsMultipleSelection = true
         outlineView.allowsEmptySelection = true
         outlineView.focusRingType = .none
         outlineView.columnAutoresizingStyle = .firstColumnOnlyAutoresizingStyle
@@ -303,6 +317,10 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         outlineView.doubleAction = #selector(Coordinator.handleDoubleClick(_:))
         outlineView.onReturnPressed = { [weak coordinator] in
             coordinator?.handleReturnKey()
+        }
+
+        outlineView.onCloseSelection = { [weak coordinator] in
+            coordinator?.closeSelection()
         }
 
         let menu = NSMenu()
@@ -340,14 +358,15 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         private var nodeCache: [String: OutlineNode] = [:]
 
         private var collapsedDatasetIDs: Set<String> = []
-        private var collapsedPlotGroupIDs: Set<String> = []
-        private var expandedOtherGroupIDs: Set<String> = []
+        private var collapsedGroupIDs: Set<String> = []
+        private var expandedGroupIDs: Set<String> = []
 
         private var currentQuery = ""
         private var lastStructuralSignature = ""
         private var lastPlottedKey = ""
         private var isSyncingExpansion = false
         private var isSyncingSelection = false
+        private var lastInspectedTarget: InspectTarget?
 
         init(workspace: WorkspaceManager, session: PlotSession) {
             self.workspace = workspace
@@ -369,19 +388,24 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             let structuralSig = query + "|" + datasets.map { "\($0.filePath):\($0.variables.count)" }.joined(separator: ";")
             let plottedKey = "\(plottedDatasetPath ?? "")::\(plottedVariableName ?? "")"
 
+            let selectionChanged = inspectedTarget != lastInspectedTarget
+            lastInspectedTarget = inspectedTarget
             if structuralSig != lastStructuralSignature {
                 lastStructuralSignature = structuralSig
                 lastPlottedKey = plottedKey
                 rebuildTree(datasets: datasets, query: query)
+                isSyncingSelection = true
+                outlineView.deselectAll(nil)
                 outlineView.reloadData()
                 applyExpansionState()
+                isSyncingSelection = false
                 syncSelectionFromSwiftUI(inspectedTarget)
             } else {
                 if plottedKey != lastPlottedKey {
                     lastPlottedKey = plottedKey
                     refreshVisibleRows()
                 }
-                syncSelectionFromSwiftUI(inspectedTarget)
+                if selectionChanged { syncSelectionFromSwiftUI(inspectedTarget) }
             }
         }
 
@@ -410,38 +434,25 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 let dsNode = cachedNode(id: dsID, kind: .dataset(dataset))
                 var dsChildren: [OutlineNode] = []
 
-                if !plotables.isEmpty {
-                    let grpID = "grp:plot:\(dataset.filePath)"
-                    seenIDs.insert(grpID)
-                    let grpNode = cachedNode(
-                        id: grpID,
-                        kind: .group(datasetPath: dataset.filePath, isPlotableGroup: true, title: "Plottable Variables (\(plotables.count))")
-                    )
-                    grpNode.children = plotables.map { variable in
-                        let vID = "var:\(dataset.filePath)::\(variable.name)"
-                        seenIDs.insert(vID)
-                        let node = cachedNode(id: vID, kind: .variable(dataset: dataset, variable: variable))
-                        node.children = []
-                        return node
+                for (isPlottable, variables) in [(true, plotables), (false, nonPlotables)] {
+                    let groups = Dictionary(grouping: variables, by: \.groupPath)
+                    for path in groups.keys.sorted() {
+                        guard let members = groups[path] else { continue }
+                        let id = "grp:\(isPlottable):\(dataset.filePath)::\(path)"
+                        seenIDs.insert(id)
+                        let category = isPlottable ? "Plottable Variables" : "Coordinates & Other"
+                        let title = path.isEmpty ? category : path + (isPlottable ? "" : " · Other")
+                        let group = cachedNode(id: id, kind: .group(
+                            datasetPath: dataset.filePath, isPlotableGroup: isPlottable,
+                            groupPath: path, title: "\(title) (\(members.count))"
+                        ))
+                        group.children = members.map { variable in
+                            let vID = "var:\(dataset.filePath)::\(variable.name)"
+                            seenIDs.insert(vID)
+                            return cachedNode(id: vID, kind: .variable(dataset: dataset, variable: variable))
+                        }
+                        dsChildren.append(group)
                     }
-                    dsChildren.append(grpNode)
-                }
-
-                if !nonPlotables.isEmpty {
-                    let grpID = "grp:other:\(dataset.filePath)"
-                    seenIDs.insert(grpID)
-                    let grpNode = cachedNode(
-                        id: grpID,
-                        kind: .group(datasetPath: dataset.filePath, isPlotableGroup: false, title: "Coordinates & Other (\(nonPlotables.count))")
-                    )
-                    grpNode.children = nonPlotables.map { variable in
-                        let vID = "var:\(dataset.filePath)::\(variable.name)"
-                        seenIDs.insert(vID)
-                        let node = cachedNode(id: vID, kind: .variable(dataset: dataset, variable: variable))
-                        node.children = []
-                        return node
-                    }
-                    dsChildren.append(grpNode)
                 }
 
                 dsNode.children = dsChildren
@@ -466,12 +477,11 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     outlineView.collapseItem(dsNode)
                 }
                 for grpNode in dsNode.children {
-                    if case .group(_, let isPlotableGroup, _) = grpNode.kind {
-                        let grpExpanded: Bool = forceExpand || (
-                            isPlotableGroup
-                                ? !collapsedPlotGroupIDs.contains(grpNode.id)
-                                : expandedOtherGroupIDs.contains(grpNode.id)
-                        )
+                    if case .group(_, let isPlottable, let path, _) = grpNode.kind {
+                        // Show the list of named groups before expanding hundreds of tracks.
+                        let openByDefault = isPlottable && (path.isEmpty || dsNode.children.count == 1)
+                        let grpExpanded = forceExpand || expandedGroupIDs.contains(grpNode.id)
+                            || (openByDefault && !collapsedGroupIDs.contains(grpNode.id))
                         if grpExpanded {
                             outlineView.expandItem(grpNode)
                         } else {
@@ -493,7 +503,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             guard let outlineView else { return }
             let desiredNode = findNode(for: target)
             let desiredRow = desiredNode.map { outlineView.row(forItem: $0) } ?? -1
-            if outlineView.selectedRow == desiredRow {
+            if desiredRow >= 0 && outlineView.selectedRowIndexes.contains(desiredRow) {
                 return
             }
             isSyncingSelection = true
@@ -511,8 +521,8 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             switch target {
             case .dataset(let path):
                 return nodeCache["ds:\(path)"]
-            case .group(let path, let isPlotable):
-                return nodeCache["grp:\(isPlotable ? "plot" : "other"):\(path)"]
+            case .group(let path, _, _):
+                return nodeCache["ds:\(path)"]?.children.first { $0.target == target }
             case .variable(let path, let name):
                 return nodeCache["var:\(path)::\(name)"]
             }
@@ -563,7 +573,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     isPlotted: false,
                     tooltip: dataset.filePath
                 )
-            case .group(_, let isPlotableGroup, let title):
+            case .group(_, let isPlotableGroup, _, let title):
                 cell.configure(
                     symbolName: isPlotableGroup ? "square.grid.2x2" : "slider.horizontal.2.square",
                     title: title,
@@ -581,7 +591,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     : variable.unsupportedReason
                 cell.configure(
                     symbolName: iconName(for: variable),
-                    title: variable.name,
+                    title: variable.shortName,
                     detail: inlineSummary(for: variable),
                     isGroup: false,
                     isDataset: false,
@@ -599,12 +609,13 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             guard row >= 0, let node = outlineView.item(atRow: row) as? OutlineNode else { return }
             let kind = node.kind
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, let outline = self.outlineView,
+                      outline.selectedRow == row, outline.item(atRow: row) as? OutlineNode === node else { return }
                 switch kind {
                 case .dataset(let dataset):
                     self.workspace.inspectDataset(path: dataset.filePath, inSession: self.session.id, switchToInfoTab: true)
-                case .group(let datasetPath, let isPlotableGroup, _):
-                    self.workspace.inspectGroup(datasetPath: datasetPath, isPlotable: isPlotableGroup, inSession: self.session.id, switchToInfoTab: true)
+                case .group(let datasetPath, let isPlotableGroup, let groupPath, _):
+                    self.workspace.inspectGroup(datasetPath: datasetPath, isPlotable: isPlotableGroup, groupPath: groupPath, inSession: self.session.id, switchToInfoTab: true)
                 case .variable(let dataset, let variable):
                     self.workspace.inspectVariable(
                         datasetPath: dataset.filePath,
@@ -624,12 +635,9 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             switch node.kind {
             case .dataset:
                 collapsedDatasetIDs.remove(node.id)
-            case .group(_, let isPlotableGroup, _):
-                if isPlotableGroup {
-                    collapsedPlotGroupIDs.remove(node.id)
-                } else {
-                    expandedOtherGroupIDs.insert(node.id)
-                }
+            case .group:
+                expandedGroupIDs.insert(node.id)
+                collapsedGroupIDs.remove(node.id)
             case .variable:
                 break
             }
@@ -643,12 +651,9 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             switch node.kind {
             case .dataset:
                 collapsedDatasetIDs.insert(node.id)
-            case .group(_, let isPlotableGroup, _):
-                if isPlotableGroup {
-                    collapsedPlotGroupIDs.insert(node.id)
-                } else {
-                    expandedOtherGroupIDs.remove(node.id)
-                }
+            case .group:
+                collapsedGroupIDs.insert(node.id)
+                expandedGroupIDs.remove(node.id)
             case .variable:
                 break
             }
@@ -710,8 +715,13 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             let row = outlineView.clickedRow
             guard row >= 0, let node = outlineView.item(atRow: row) as? OutlineNode else { return }
 
-            if outlineView.selectedRow != row {
+            if !outlineView.selectedRowIndexes.contains(row) {
                 outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+
+            if outlineView.numberOfSelectedRows > 1 {
+                addCloseItem(to: menu)
+                return
             }
 
             switch node.kind {
@@ -732,13 +742,6 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 finderItem.target = self
                 finderItem.representedObject = dataset.filePath
                 menu.addItem(finderItem)
-
-                menu.addItem(.separator())
-
-                let closeItem = NSMenuItem(title: "Close Dataset", action: #selector(menuCloseDataset(_:)), keyEquivalent: "")
-                closeItem.target = self
-                closeItem.representedObject = dataset.filePath
-                menu.addItem(closeItem)
 
             case .variable(let dataset, let variable):
                 let ctx = VariableMenuContext(datasetPath: dataset.filePath, variableName: variable.name)
@@ -766,19 +769,14 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 cdlItem.representedObject = dataset.filePath
                 menu.addItem(cdlItem)
 
-                menu.addItem(.separator())
-
-                let closeItem = NSMenuItem(title: "Close Dataset", action: #selector(menuCloseDataset(_:)), keyEquivalent: "")
-                closeItem.target = self
-                closeItem.representedObject = dataset.filePath
-                menu.addItem(closeItem)
-
-            case .group(let datasetPath, _, _):
+            case .group(let datasetPath, _, _, _):
                 let cdlItem = NSMenuItem(title: "CDL (ncdump -h)…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
                 cdlItem.target = self
                 cdlItem.representedObject = datasetPath
                 menu.addItem(cdlItem)
             }
+            menu.addItem(.separator())
+            addCloseItem(to: menu)
         }
 
         @objc private func menuInspectDataset(_ sender: NSMenuItem) {
@@ -815,9 +813,23 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
 
-        @objc private func menuCloseDataset(_ sender: NSMenuItem) {
-            guard let path = sender.representedObject as? String else { return }
-            workspace.closeDataset(path: path)
+        private var selectedPaths: Set<String> {
+            guard let outlineView else { return [] }
+            return Set(outlineView.selectedRowIndexes.compactMap {
+                (outlineView.item(atRow: $0) as? OutlineNode)?.target.datasetPath
+            })
+        }
+
+        private func addCloseItem(to menu: NSMenu) {
+            let count = selectedPaths.count
+            let title = count > 1 ? "Close \(count) Datasets" : "Close Dataset"
+            let item = NSMenuItem(title: title, action: #selector(closeSelection), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+
+        @objc func closeSelection() {
+            workspace.closeDatasets(paths: selectedPaths)
         }
 
         // MARK: - Helpers
@@ -870,12 +882,5 @@ private final class VariableMenuContext: NSObject {
     init(datasetPath: String, variableName: String) {
         self.datasetPath = datasetPath
         self.variableName = variableName
-    }
-}
-
-private extension OutlineNode.Kind {
-    var isGroupNode: Bool {
-        if case .group = self { return true }
-        return false
     }
 }

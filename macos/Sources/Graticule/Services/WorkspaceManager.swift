@@ -586,9 +586,9 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func inspectGroup(datasetPath: String, isPlotable: Bool, inSession sessionID: UUID, switchToInfoTab: Bool = true) {
+    func inspectGroup(datasetPath: String, isPlotable: Bool, groupPath: String, inSession sessionID: UUID, switchToInfoTab: Bool = true) {
         let target = session(for: sessionID)
-        let nextTarget: InspectTarget = .group(datasetPath: datasetPath, isPlotable: isPlotable)
+        let nextTarget: InspectTarget = .group(datasetPath: datasetPath, isPlotable: isPlotable, groupPath: groupPath)
         if target.inspectedTarget != nextTarget {
             target.inspectedTarget = nextTarget
         }
@@ -828,7 +828,7 @@ final class WorkspaceManager: ObservableObject {
         guard let cfg = target.config else { return }
         let panel = NSSavePanel()
         panel.title = "Export Publication Image"
-        panel.nameFieldStringValue = "\(cfg.variableName.isEmpty ? "map" : cfg.variableName).png"
+        panel.nameFieldStringValue = "\(cfg.exportName).png"
         panel.allowedContentTypes = [.png, .pdf, .svg, .tiff]
         panel.allowsOtherFileTypes = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -858,13 +858,13 @@ final class WorkspaceManager: ObservableObject {
         guard let cfg = target.config else { return }
         let panel = NSSavePanel()
         panel.title = "Export GMT Bash Script"
-        panel.nameFieldStringValue = "\(cfg.variableName.isEmpty ? "plot" : cfg.variableName).sh"
+        panel.nameFieldStringValue = "\(cfg.exportName).sh"
         panel.allowedContentTypes = [.shellScript]
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         Task {
             do {
-                let script = try await rpc.generateScript(config: cfg, outputFilename: "\(cfg.variableName).png")
+                let script = try await rpc.generateScript(config: cfg, outputFilename: "\(cfg.exportName).png")
                 try script.write(to: url, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
                 target.statusText = "Saved script \(url.lastPathComponent)"
@@ -874,17 +874,18 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func closeDataset(path: String) {
-        datasets.removeAll { $0.filePath == path }
+    func closeDatasets(paths: Set<String>) {
+        guard !paths.isEmpty else { return }
+        datasets.removeAll { paths.contains($0.filePath) }
         for sid in sessionOrder {
             guard let s = sessions[sid] else { continue }
-            if s.inspectedTarget?.datasetPath == path {
+            if let path = s.inspectedTarget?.datasetPath, paths.contains(path) {
                 s.inspectedTarget = nil
             }
-            if s.structureSheetDatasetPath == path {
+            if let path = s.structureSheetDatasetPath, paths.contains(path) {
                 s.structureSheetDatasetPath = nil
             }
-            if s.datasetPath == path {
+            if let path = s.datasetPath, paths.contains(path) {
                 s.invalidatePreview()
                 s.datasetPath = nil
                 s.variableName = nil
