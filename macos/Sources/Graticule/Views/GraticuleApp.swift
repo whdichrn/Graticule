@@ -130,6 +130,10 @@ struct GraticuleApp: App {
         .handlesExternalEvents(matching: [])
         .defaultSize(width: 1240, height: 820)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Graticule") { AboutView.show() }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Open Dataset…") {
                     post(.openDataset)

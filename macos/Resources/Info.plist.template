@@ -25,7 +25,7 @@
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 whdichrn. MIT License.</string>
+    <string>Copyright © 2026 whdichrn.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.utilities</string>
     <key>LSMinimumSystemVersion</key>

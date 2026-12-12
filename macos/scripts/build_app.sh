@@ -142,9 +142,7 @@ else
     rm -rf "$(dirname "$TMP_ICONSET")"
 fi
 
-if [[ -f "$MACOS_DIR/Resources/Credits.rtf" ]]; then
-    cp "$MACOS_DIR/Resources/Credits.rtf" "$APP_BUNDLE/Contents/Resources/Credits.rtf"
-fi
+cp "$REPO_ROOT/LICENSE" "$APP_BUNDLE/Contents/Resources/License.txt"
 
 INFO_ROOT="$REPO_ROOT"
 INFO_PY="$PYTHON_BIN"
