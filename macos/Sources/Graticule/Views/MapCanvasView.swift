@@ -82,6 +82,7 @@ final class MapCanvasNSView: NSView {
     private var scale: CGFloat = 1.0
     private var offset: CGPoint = .zero
     private var hasInitializedFit = false
+    private var followsWindowSize = true
 
     private var interactionMode: InteractionMode = .pan
     private var isDraggingPan = false
@@ -117,9 +118,9 @@ final class MapCanvasNSView: NSView {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
-        let wasZero = bounds.width <= 1 || bounds.height <= 1
+        let resized = newSize != bounds.size
         super.setFrameSize(newSize)
-        if wasZero && newSize.width > 1 && newSize.height > 1 && cgImage != nil && !hasInitializedFit {
+        if resized && cgImage != nil && (followsWindowSize || !hasInitializedFit) {
             fitInView()
         }
     }
@@ -179,7 +180,8 @@ final class MapCanvasNSView: NSView {
         guard imageSize.width > 0, imageSize.height > 0, bounds.width > 16, bounds.height > 16 else {
             return
         }
-        let padding: CGFloat = 24
+        followsWindowSize = true
+        let padding: CGFloat = 16
         let availW = max(1, bounds.width - padding * 2)
         let availH = max(1, bounds.height - padding * 2)
         let nextScale = min(availW / imageSize.width, availH / imageSize.height)
@@ -195,6 +197,7 @@ final class MapCanvasNSView: NSView {
 
     func resetToActualSize() {
         guard imageSize.width > 0, imageSize.height > 0 else { return }
+        followsWindowSize = false
         scale = 1.0
         offset = CGPoint(
             x: (bounds.width - imageSize.width) / 2.0,
@@ -265,6 +268,7 @@ final class MapCanvasNSView: NSView {
         let clampedScale = max(0.05, min(64.0, scale * factor))
         let effectiveFactor = clampedScale / scale
         guard abs(effectiveFactor - 1.0) > 1e-6 else { return }
+        followsWindowSize = false
         offset.x = anchor.x - (anchor.x - offset.x) * effectiveFactor
         offset.y = anchor.y - (anchor.y - offset.y) * effectiveFactor
         scale = clampedScale
@@ -282,6 +286,7 @@ final class MapCanvasNSView: NSView {
         onHoverCoordinate(nil)
         guard cgImage != nil else { return }
         if event.hasPreciseScrollingDeltas && !event.modifierFlags.contains(.command) {
+            followsWindowSize = false
             offset.x += event.scrollingDeltaX
             offset.y += event.scrollingDeltaY
             needsDisplay = true
@@ -336,6 +341,7 @@ final class MapCanvasNSView: NSView {
             return
         }
         if isDraggingPan {
+            followsWindowSize = false
             offset.x += pt.x - lastPanPoint.x
             offset.y += pt.y - lastPanPoint.y
             lastPanPoint = pt

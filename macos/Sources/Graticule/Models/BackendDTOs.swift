@@ -2,9 +2,9 @@ import Foundation
 import SwiftUI
 
 enum InspectorTab: String, CaseIterable, Identifiable, Sendable {
+    case info = "Info"
     case map = "Map"
     case style = "Style"
-    case info = "Info"
 
     var id: String { rawValue }
 }

@@ -166,7 +166,7 @@ private final class SidebarOutlineCellView: NSTableCellView {
         iconImageView.imageScaling = .scaleProportionallyDown
 
         titleField.translatesAutoresizingMaskIntoConstraints = false
-        titleField.lineBreakMode = .byTruncatingTail
+        titleField.lineBreakMode = .byTruncatingMiddle
         titleField.maximumNumberOfLines = 1
         titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -295,7 +295,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         let outlineView = KeyHandlingOutlineView()
         outlineView.headerView = nil
         outlineView.style = .inset
-        outlineView.usesAlternatingRowBackgroundColors = true
+        outlineView.usesAlternatingRowBackgroundColors = false
         outlineView.rowHeight = 26
         outlineView.intercellSpacing = NSSize(width: 0, height: 2)
         outlineView.indentationPerLevel = 14
@@ -502,6 +502,14 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
         private func syncSelectionFromSwiftUI(_ target: InspectTarget?) {
             guard let outlineView else { return }
             let desiredNode = findNode(for: target)
+            // An Info link can select a variable in a collapsed group.
+            if let desiredNode, let target, outlineView.row(forItem: desiredNode) < 0,
+               let root = nodeCache["ds:\(target.datasetPath)"] {
+                outlineView.expandItem(root)
+                if let parent = root.children.first(where: { $0.children.contains(desiredNode) }) {
+                    outlineView.expandItem(parent)
+                }
+            }
             let desiredRow = desiredNode.map { outlineView.row(forItem: $0) } ?? -1
             if desiredRow >= 0 && outlineView.selectedRowIndexes.contains(desiredRow) {
                 return
@@ -597,7 +605,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     isDataset: false,
                     isPlotable: variable.isPlottable,
                     isPlotted: isPlotted,
-                    tooltip: tip
+                    tooltip: "\(variable.name)\n\(tip)"
                 )
             }
             return cell
@@ -731,7 +739,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 inspectItem.representedObject = dataset.filePath
                 menu.addItem(inspectItem)
 
-                let cdlItem = NSMenuItem(title: "CDL (ncdump -h)…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
+                let cdlItem = NSMenuItem(title: "View CDL…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
                 cdlItem.target = self
                 cdlItem.representedObject = dataset.filePath
                 menu.addItem(cdlItem)
@@ -764,13 +772,13 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 inspectItem.representedObject = ctx
                 menu.addItem(inspectItem)
 
-                let cdlItem = NSMenuItem(title: "CDL (ncdump -h)…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
+                let cdlItem = NSMenuItem(title: "View CDL…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
                 cdlItem.target = self
                 cdlItem.representedObject = dataset.filePath
                 menu.addItem(cdlItem)
 
             case .group(let datasetPath, _, _, _):
-                let cdlItem = NSMenuItem(title: "CDL (ncdump -h)…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
+                let cdlItem = NSMenuItem(title: "View CDL…", action: #selector(menuShowCDL(_:)), keyEquivalent: "")
                 cdlItem.target = self
                 cdlItem.representedObject = datasetPath
                 menu.addItem(cdlItem)

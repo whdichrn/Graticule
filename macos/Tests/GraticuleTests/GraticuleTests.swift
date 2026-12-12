@@ -290,6 +290,12 @@ final class GraticuleTests: XCTestCase {
         try FileManager.default.copyItem(at: URL(fileURLWithPath: result.imagePath), to: second)
         canvas.updateImage(path: second.path, geometry: frame, bbox: [20, 30, 420, 430])
         XCTAssertEqual(zoom, 0.5, accuracy: 1e-6)
+        canvas.setFrameSize(NSSize(width: 300, height: 200))
+        XCTAssertEqual(zoom, 0.5, accuracy: 1e-6, "Manual zoom survives window resizing")
+        canvas.fitInView()
+        let smallZoom = zoom
+        canvas.setFrameSize(NSSize(width: 600, height: 400))
+        XCTAssertGreaterThan(zoom, smallZoom, "Fit mode follows the canvas size")
         XCTAssertEqual(workspace.sessionOrder, [id])
         await workspace.rpc.shutdown()
     }
@@ -420,11 +426,7 @@ final class GraticuleTests: XCTestCase {
         let host = NSHostingView(rootView: DatasetSidebarView(workspace: workspace, session: session))
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        func outline(in view: NSView) -> NSOutlineView? {
-            if let table = view as? NSOutlineView { return table }
-            return view.subviews.lazy.compactMap { outline(in: $0) }.first
-        }
-        let table = try XCTUnwrap(outline(in: host))
+        let table = try XCTUnwrap(findView(NSOutlineView.self, in: host))
         XCTAssertTrue(table.allowsMultipleSelection)
         // a, ka, ku, b, c. Both groups start collapsed.
         XCTAssertEqual(table.numberOfRows, 5)
@@ -451,6 +453,7 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(session.config?.sourcePath, "/b.nc")
         workspace.closeDatasets(paths: ["/b.nc"])
         XCTAssertNil(session.config)
+        XCTAssertEqual(session.selectedInspectorTab, .info)
     }
 
     @MainActor
@@ -470,5 +473,70 @@ final class GraticuleTests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             XCTAssertEqual(host.fittingSize.width, initialWidth, accuracy: 0.5)
         }
+    }
+
+    @MainActor
+    func testInspectorStartsOnInfoAndUsesEqualTabs() throws {
+        _ = NSApplication.shared
+        let session = PlotSession()
+        XCTAssertEqual(session.selectedInspectorTab, .info)
+        let host = NSHostingView(rootView: InspectorTabs(selection: .constant(.map), hasPlot: false))
+        host.frame = NSRect(x: 0, y: 0, width: 265, height: 26)
+        host.layoutSubtreeIfNeeded()
+        let tabs = try XCTUnwrap(findView(NSSegmentedControl.self, in: host))
+        XCTAssertEqual((0..<3).map { tabs.label(forSegment: $0) }, ["Info", "Map", "Style"])
+        XCTAssertEqual(tabs.selectedSegment, 0)
+        XCTAssertEqual(tabs.segmentDistribution, .fillEqually)
+        XCTAssertFalse(tabs.isEnabled(forSegment: 1))
+        host.rootView = InspectorTabs(selection: .constant(.style), hasPlot: true)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(tabs.isEnabled(forSegment: 1))
+        XCTAssertEqual(tabs.selectedSegment, 2)
+    }
+
+    @MainActor
+    func testCDLWrapTogglePreservesLongLinesAndSelection() throws {
+        _ = NSApplication.shared
+        let raw = "netcdf example {\n" + String(repeating: "long_attribute_123 ", count: 300) + "\n}"
+        let host = NSHostingView(rootView: CDLTextView(text: raw, wrapLines: true))
+        host.frame = NSRect(x: 0, y: 0, width: 680, height: 400)
+        host.layoutSubtreeIfNeeded()
+        let view = try XCTUnwrap(findView(NSTextView.self, in: host))
+        let container = try XCTUnwrap(view.textContainer)
+        let layout = try XCTUnwrap(view.layoutManager)
+        let selection = NSRange(location: 2, length: 6)
+        view.setSelectedRange(selection)
+        for wrap in [false, true, false] {
+            host.rootView = CDLTextView(text: raw, wrapLines: wrap)
+            host.layoutSubtreeIfNeeded()
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            XCTAssertEqual(view.string, raw)
+            XCTAssertEqual(view.selectedRange(), selection)
+            XCTAssertEqual(view.enclosingScrollView?.hasHorizontalScroller, !wrap)
+            XCTAssertGreaterThan(used.height, 30)
+            XCTAssertGreaterThan(view.bounds.width, 100)
+            if wrap {
+                XCTAssertLessThanOrEqual(used.width, 680)
+                XCTAssertGreaterThan(used.height, 400)
+            } else {
+                XCTAssertGreaterThan(used.width, 10000)
+                XCTAssertGreaterThanOrEqual(view.bounds.width, used.width)
+                XCTAssertLessThan(used.height, 100)
+            }
+        }
+        host.rootView = CDLTextView(text: "short result", wrapLines: false)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(view.string, "short result")
+        XCTAssertGreaterThan(view.bounds.width, 1)
+    }
+
+    @MainActor
+    private func findView<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        if let result = view as? T { return result }
+        for child in view.subviews {
+            if let result = findView(type, in: child) { return result }
+        }
+        return nil
     }
 }

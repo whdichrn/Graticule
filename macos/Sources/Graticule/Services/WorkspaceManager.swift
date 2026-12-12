@@ -56,7 +56,7 @@ final class PlotSession: ObservableObject, Identifiable {
     @Published var statusText: String = "Ready"
     @Published var fitRequestToken: Int = 0
     @Published var actualSizeRequestToken: Int = 0
-    @Published var selectedInspectorTab: InspectorTab = .map
+    @Published var selectedInspectorTab: InspectorTab = .info
     var parentWindowIDForTabbing: ObjectIdentifier?
 
     var canvasPixels: [Int]?
@@ -457,8 +457,10 @@ final class WorkspaceManager: ObservableObject {
     func handleIncomingURLs(_ urls: [URL]) {
         let valid = urls.filter(\.isFileURL)
         guard !valid.isEmpty else { return }
-        if openWindowHandler == nil {
-            pendingLaunchURLs.append(contentsOf: valid)
+        if openWindowHandler == nil || sessionOrder.isEmpty {
+            for url in valid.map(\.standardizedFileURL) where !pendingLaunchURLs.contains(url) {
+                pendingLaunchURLs.append(url)
+            }
             return
         }
         Task {
@@ -890,6 +892,7 @@ final class WorkspaceManager: ObservableObject {
                 s.datasetPath = nil
                 s.variableName = nil
                 s.config = nil
+                s.selectedInspectorTab = .info
                 s.currentRender = nil
                 s.hoverGrid = nil
                 s.regionHistory = RegionHistoryStack()

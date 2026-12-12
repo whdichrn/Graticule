@@ -27,7 +27,12 @@ struct PlotCanvasContainerView: View {
     @ObservedObject var session: PlotSession
 
     var body: some View {
-        ZStack {
+        VStack(spacing: 0) {
+            if session.regionHistory.isDrilledDown {
+                RegionBreadcrumbBar(workspace: workspace, session: session)
+                    .padding(.horizontal, 14)
+                    .padding(.top, 8)
+            }
             Group {
                 if let render = session.currentRender {
                     MapCanvasView(
@@ -73,12 +78,15 @@ struct PlotCanvasContainerView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            VStack(spacing: 8) {
-                if session.regionHistory.isDrilledDown {
-                    RegionBreadcrumbBar(workspace: workspace, session: session)
+            .background {
+                GeometryReader { proxy in
+                    let pixels = [proxy.size.width, proxy.size.height].map { Int(($0 * displayScale).rounded()) }
+                    Color.clear
+                        .onAppear { updateCanvasSize(pixels) }
+                        .onChange(of: pixels) { updateCanvasSize($0) }
                 }
-
+            }
+            .overlay(alignment: .top) {
                 if let error = session.errorMessage ?? workspace.backendError {
                     errorBanner(error) {
                         if session.errorMessage != nil {
@@ -87,25 +95,13 @@ struct PlotCanvasContainerView: View {
                             workspace.backendError = nil
                         }
                     }
-                }
-
-                Spacer(minLength: 0)
-
-                if session.config != nil {
-                    floatingBottomHUD
+                    .padding(10)
                 }
             }
-            .padding(.top, 10)
-            .padding(.bottom, 12)
-            .padding(.horizontal, 14)
-            .zIndex(10)
-        }
-        .background {
-            GeometryReader { proxy in
-                let pixels = [proxy.size.width, proxy.size.height].map { Int(($0 * displayScale).rounded()) }
-                Color.clear
-                    .onAppear { updateCanvasSize(pixels) }
-                    .onChange(of: pixels) { updateCanvasSize($0) }
+
+            if session.config != nil {
+                Divider()
+                canvasFooter
             }
         }
     }
@@ -124,7 +120,17 @@ struct PlotCanvasContainerView: View {
             description: "Double-click a plottable variable in the sidebar to render. Single-click any file or variable to inspect metadata."
         ) {
             if let path = inspectedPath {
-                Button("CDL (ncdump -h)") {
+                if let variable = workspace.variable(named: session.inspectedTarget?.variableName, inDataset: path),
+                   variable.isPlottable {
+                    Button("Plot \(variable.shortName)") {
+                        Task {
+                            await workspace.selectVariable(datasetPath: path, varName: variable.name,
+                                                           inSession: session.id, openInNewTab: false)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                Button("View CDL") {
                     workspace.openStructureSheet(datasetPath: path, inSession: session.id)
                 }
                 .buttonStyle(.bordered)
@@ -177,7 +183,7 @@ struct PlotCanvasContainerView: View {
     }
 
     @ViewBuilder
-    private var floatingBottomHUD: some View {
+    private var canvasFooter: some View {
         let dataset = workspace.dataset(for: session.datasetPath)
         let variable = workspace.variable(named: session.variableName, inDataset: session.datasetPath)
         let sliceDims = variable?.sliceDims ?? []
@@ -199,8 +205,8 @@ struct PlotCanvasContainerView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .frame(maxWidth: 760)
-        .modifier(AdaptiveGlassBackground(cornerRadius: 12))
+        .frame(maxWidth: .infinity)
+        .background(.bar)
     }
 
     @ViewBuilder
@@ -289,7 +295,8 @@ private struct CanvasStatus: View {
                     Divider().frame(height: 12)
                     let value = sample.map { String(format: "%.6g", $0) } ?? "—"
                     let unit = sample == nil || variable.units == "1" ? "" : " \(variable.units)"
-                    Text("\(variable.name) \(value)\(unit)")
+                    Text("\(variable.shortName) \(value)\(unit)")
+                        .truncationMode(.head)
                         .help("Nearest source value at the displayed coordinates, before cartographic masking.")
                 }
             } else if let region = render?.resolvedConfig.region, region.count == 4 {
@@ -301,6 +308,7 @@ private struct CanvasStatus: View {
             Text(String(format: "%.0f%%", readout.zoomScale * 100)).foregroundStyle(.secondary)
         }
         .lineLimit(1)
+        .frame(minHeight: 16)
         .font(.caption.monospacedDigit())
         .task(id: readout.position) {
             sample = nil

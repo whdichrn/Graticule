@@ -75,18 +75,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             .filter { !$0.hasPrefix("-") }
             .map { URL(fileURLWithPath: $0).standardizedFileURL }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
-        if !fileURLs.isEmpty {
-            WorkspaceManager.shared.pendingLaunchURLs.append(contentsOf: fileURLs)
-        }
+        WorkspaceManager.shared.handleIncomingURLs(fileURLs)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         NSApp.setActivationPolicy(.regular)
+        showPendingWorkspace()
     }
+
+    var openWorkspace: OpenWindowAction?
 
     func application(_ application: NSApplication, open urls: [URL]) {
         WorkspaceManager.shared.handleIncomingURLs(urls)
+        if application.isRunning { showPendingWorkspace() }
+    }
+
+    private func showPendingWorkspace() {
+        DispatchQueue.main.async {
+            let workspace = WorkspaceManager.shared
+            guard !workspace.pendingLaunchURLs.isEmpty, workspace.sessionOrder.isEmpty else { return }
+            self.openWorkspace?(id: "workspace", value: workspace.createOrClaimInitialSessionID())
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -105,9 +115,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct GraticuleApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.activeSessionID) private var focusedSessionID
 
     var body: some Scene {
+        // Finder can suppress the default window. Install the app-level action
+        // before the first workspace view (and its task) exists.
+        let _ = appDelegate.openWorkspace = openWindow
         WindowGroup(id: "workspace", for: UUID.self) { $sessionID in
             WorkspaceWindowView(sessionID: sessionID)
         } defaultValue: {

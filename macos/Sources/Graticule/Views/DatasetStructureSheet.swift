@@ -10,6 +10,7 @@ struct DatasetStructureSheet: View {
     @State private var searchText = ""
     @State private var wrapLines = true
     @State private var didCopy = false
+    @State private var summary = ""
 
     private var dataset: DatasetMeta? {
         workspace.dataset(for: datasetPath)
@@ -20,7 +21,8 @@ struct DatasetStructureSheet: View {
             if let dataset {
                 headerView(for: dataset)
                 Divider()
-                cdlContent(for: dataset)
+                cdlContent
+                    .task(id: dataset.filePath) { summary = dataset.cdlSummary() }
             } else {
                 AdaptiveEmptyState(
                     "Dataset Closed",
@@ -36,26 +38,18 @@ struct DatasetStructureSheet: View {
     @ViewBuilder
     private func headerView(for dataset: DatasetMeta) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(dataset.fileName) — CDL (ncdump -h)")
-                        .font(.title3.weight(.semibold))
-                    Text(dataset.filePath)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .lineLimit(2)
-                }
-                Spacer()
+            HStack(spacing: 12) {
+                Text("CDL")
+                    .font(.title3.weight(.semibold))
                 Text("\(dataset.dimensions.count) dims · \(dataset.variables.count) vars")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .padding(.top, 2)
+                Spacer()
 
                 Button {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
-                    pasteboard.setString(dataset.cdlSummary(), forType: .string)
+                    pasteboard.setString(summary, forType: .string)
                     didCopy = true
                     Task {
                         try? await Task.sleep(for: .seconds(1.5))
@@ -65,6 +59,7 @@ struct DatasetStructureSheet: View {
                     Label(didCopy ? "Copied" : "Copy CDL", systemImage: didCopy ? "checkmark" : "doc.on.doc")
                 }
                 .controlSize(.small)
+                .disabled(summary.isEmpty)
 
                 Button("Done") {
                     session.structureSheetDatasetPath = nil
@@ -73,6 +68,12 @@ struct DatasetStructureSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .controlSize(.small)
             }
+
+            Text(dataset.filePath)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
 
             HStack(spacing: 12) {
                 HStack(spacing: 6) {
@@ -105,8 +106,8 @@ struct DatasetStructureSheet: View {
     }
 
     @ViewBuilder
-    private func cdlContent(for dataset: DatasetMeta) -> some View {
-        let raw = dataset.cdlSummary()
+    private var cdlContent: some View {
+        let raw = summary
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let displayed: String = {
             guard !query.isEmpty else { return raw }
@@ -117,26 +118,50 @@ struct DatasetStructureSheet: View {
             return matched.isEmpty ? "// No lines matching \"\(searchText)\"" : matched.joined(separator: "\n")
         }()
 
-        if wrapLines {
-            ScrollView(.vertical) {
-                Text(displayed)
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(16)
+        CDLTextView(text: displayed, wrapLines: wrapLines)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+struct CDLTextView: NSViewRepresentable {
+    let text: String
+    let wrapLines: Bool
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSTextView.scrollableTextView()
+        scroll.autohidesScrollers = true
+        guard let view = scroll.documentView as? NSTextView else { return scroll }
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.usesFindBar = true
+        view.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        view.textContainerInset = NSSize(width: 12, height: 12)
+        view.isVerticallyResizable = true
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView, let container = view.textContainer else { return }
+        let textChanged = view.string != text
+        let wrapChanged = container.widthTracksTextView != wrapLines || scroll.hasHorizontalScroller == wrapLines
+        guard textChanged || wrapChanged else { return }
+        if wrapChanged {
+            scroll.hasHorizontalScroller = !wrapLines
+            view.isHorizontallyResizable = !wrapLines
+            view.autoresizingMask = wrapLines ? [.width] : []
+            container.widthTracksTextView = wrapLines
+            if wrapLines {
+                view.setFrameSize(NSSize(width: scroll.contentSize.width, height: view.frame.height))
+            } else {
+                container.containerSize = view.maxSize
             }
-            .background(Color(nsColor: .textBackgroundColor))
-        } else {
-            ScrollView([.vertical, .horizontal]) {
-                Text(displayed)
-                    .font(.system(size: 12, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(16)
-            }
-            .background(Color(nsColor: .textBackgroundColor))
+        }
+        if textChanged { view.string = text }
+        if !wrapLines { view.sizeToFit() }
+        if textChanged || wrapLines {
+            view.scroll(NSPoint(x: 0, y: textChanged ? 0 : scroll.contentView.bounds.minY))
         }
     }
 }
