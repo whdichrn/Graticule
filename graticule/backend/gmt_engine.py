@@ -23,7 +23,7 @@ from collections import OrderedDict
 import uuid
 import numpy as np
 
-from .npz_cache import resolve_nc_path
+from .npz_cache import NETCDF_LOCK, resolve_nc_path
 
 
 def _is_track_spec(spec: str) -> bool:
@@ -594,7 +594,7 @@ class GMTEngine:
             return False
 
         try:
-            with netCDF4.Dataset(file_path, "r") as ds:
+            with NETCDF_LOCK, netCDF4.Dataset(file_path, "r") as ds:
                 if var_name is None:
                     var_name = next(
                         (
@@ -1245,7 +1245,7 @@ class GMTEngine:
         if os.path.isfile(file_path):
             try:
                 import netCDF4
-                with netCDF4.Dataset(file_path, "r") as ds:
+                with NETCDF_LOCK, netCDF4.Dataset(file_path, "r") as ds:
                     vname = var_name or next(
                         (k for k, v in ds.variables.items() if k not in ds.dimensions and v.ndim >= 2),
                         None,

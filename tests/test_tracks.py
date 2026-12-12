@@ -81,3 +81,29 @@ def test_track_haxby_preview_export_and_script(engine, track, tmp_path):
     env = dict(os.environ, PATH=str(Path(engine.gmt_bin).parent) + os.pathsep + os.environ["PATH"])
     subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env, check=True, timeout=60)
     assert output.stat().st_size > 100
+
+
+def test_hover_track_finds_only_nearby_valid_observations(track):
+    from graticule.backend.sampling import ValueSampler
+    sampler = ValueSampler()
+    spec = Reader.build_gmt_grid_spec(track.file_path, track.variables["value"], {})
+    assert sampler.sample(spec, -1, 4, True, (.1, .1)) == 1.5
+    assert sampler.sample(spec, 0, 3, True, (.1, .1)) is None
+    assert sampler.sample(spec, 120, 3, True, (.1, .1)) is None
+
+
+def test_hover_grid_reads_selected_slice_and_bounded_tile(grids, tmp_path):
+    from graticule.backend.sampling import ValueSampler
+    sampler = ValueSampler()
+    assert sampler.sample(str(grids[1]) + "?temp[1,2]", 100, 20, True, ()) == 585
+    assert sampler.sample(str(grids[1]) + "?temp[0,0]", 100, 20, True, ()) == 0
+    path = tmp_path / "tile.nc"
+    values = np.arange(400 * 360, dtype=float).reshape(400, 360)
+    values[0, 0] = np.nan
+    xr.Dataset({"z": (("lat", "lon"), values)},
+               coords={"lat": np.linspace(80, -80, 400), "lon": np.arange(360)}).to_netcdf(path)
+    spec = str(path) + "?z"
+    assert sampler.sample(spec, 0, 80, True, ()) is None
+    assert sampler.tile[2].shape == (256, 256)
+    assert sampler.sample(spec, -1, -80, True, ()) == values[-1, -1]
+    assert sampler.sample(spec, 10, 90, True, ()) is None

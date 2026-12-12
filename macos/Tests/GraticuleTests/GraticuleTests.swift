@@ -211,6 +211,9 @@ final class GraticuleTests: XCTestCase {
         let render = try await client.render(config: cfg, includeHover: true)
         XCTAssertTrue(FileManager.default.fileExists(atPath: render.imagePath))
         XCTAssertEqual(render.hoverGridSize, 65)
+        let peek = try await client.sampleValue(
+            at: HoverPosition(lon: 115, lat: 25, toleranceX: 0, toleranceY: 0), config: render.resolvedConfig)
+        XCTAssertEqual(try XCTUnwrap(peek), sin(25 * Double.pi / 180) * cos(115 * Double.pi / 180), accuracy: 1e-6)
 
         let hover = HoverGrid(base64: render.hoverB64, size: render.hoverGridSize)
         XCTAssertNotNil(hover)
@@ -225,7 +228,9 @@ final class GraticuleTests: XCTestCase {
     @MainActor
     func testTrackDropPreservesPlotUntilVariableSelection() async throws {
         let workspace = WorkspaceManager.shared
-        let python = try XCTUnwrap(workspace.environment.resolvedPythonPath)
+        guard let python = workspace.environment.resolvedPythonPath else {
+            throw XCTSkip("Python is unavailable")
+        }
         try XCTSkipUnless(workspace.environment.resolvedGMTPath != nil && workspace.environment.resolvedSourceRoot != nil,
                           "Live backend unavailable")
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("track_\(UUID()).nc")
@@ -251,13 +256,13 @@ final class GraticuleTests: XCTestCase {
         session.variableName = "sst"
         session.config = PlotConfig(sourcePath: "/original.nc", variableName: "sst")
         session.inspectedTarget = .variable(datasetPath: "/original.nc", variableName: "sst")
-        session.zoomScale = 2
+        session.readout.zoomScale = 2
         let original = session.config
         await workspace.openFiles([file, file], preferredSessionID: id, isDrop: true)
         XCTAssertEqual(workspace.sessionOrder, [id])
         XCTAssertEqual(session.config, original)
         XCTAssertEqual(session.inspectedTarget, .variable(datasetPath: "/original.nc", variableName: "sst"))
-        XCTAssertEqual(session.zoomScale, 2)
+        XCTAssertEqual(session.readout.zoomScale, 2)
         XCTAssertEqual(workspace.datasets.count, 1)
         let dataset = try XCTUnwrap(workspace.datasets.first, session.errorMessage ?? "")
         XCTAssertEqual(dataset.plotableVariables.map(\.name), ["value"])
@@ -267,6 +272,23 @@ final class GraticuleTests: XCTestCase {
         await workspace.selectVariable(datasetPath: dataset.filePath, varName: "value", inSession: id, openInNewTab: false)
         XCTAssertEqual(session.config?.sliceIndices, [:])
         XCTAssertEqual(session.currentRender?.resolvedConfig.cptRange, [1, 3], session.errorMessage ?? "")
+        let result = try XCTUnwrap(session.currentRender)
+        let sample = try await workspace.rpc.sampleValue(
+            at: HoverPosition(lon: -1, lat: -2, toleranceX: 0.1, toleranceY: 0.1),
+            config: result.resolvedConfig
+        )
+        XCTAssertEqual(sample, 1)
+        let canvas = MapCanvasNSView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        var zoom = 0.0
+        canvas.onZoomChanged = { zoom = $0 }
+        let frame = CanvasGeometry(result.resolvedConfig)
+        canvas.updateImage(path: result.imagePath, geometry: frame, bbox: [10, 20, 210, 220])
+        canvas.resetToActualSize()
+        let second = file.deletingPathExtension().appendingPathExtension("png")
+        defer { try? FileManager.default.removeItem(at: second) }
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: result.imagePath), to: second)
+        canvas.updateImage(path: second.path, geometry: frame, bbox: [20, 30, 420, 430])
+        XCTAssertEqual(zoom, 0.5, accuracy: 1e-6)
         XCTAssertEqual(workspace.sessionOrder, [id])
         await workspace.rpc.shutdown()
     }

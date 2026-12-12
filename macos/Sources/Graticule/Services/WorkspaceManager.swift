@@ -8,6 +8,13 @@ enum InteractionMode: String, CaseIterable, Sendable {
     case select
 }
 
+/// Mouse motion updates only the readout, not the sidebar or inspector.
+@MainActor
+final class CanvasReadout: ObservableObject {
+    @Published var position: HoverPosition?
+    @Published var zoomScale: Double = 1
+}
+
 /// Only previews are replaceable. Exports and scripts use their own RPC calls.
 @MainActor
 final class PreviewQueue {
@@ -38,10 +45,11 @@ final class PlotSession: ObservableObject, Identifiable {
     @Published var config: PlotConfig?
     @Published var recommendedProjections: [ProjectionOption] = []
     @Published var regionHistory = RegionHistoryStack()
-    @Published var currentRender: RenderResult?
+    @Published var currentRender: RenderResult? {
+        didSet { readout.position = nil }
+    }
     @Published var hoverGrid: HoverGrid?
-    @Published var cursorCoord: (lon: Double, lat: Double)?
-    @Published var zoomScale: Double = 1.0
+    let readout = CanvasReadout()
     @Published var interactionMode: InteractionMode = .pan
     @Published var isRendering: Bool = false
     @Published var errorMessage: String?
@@ -114,7 +122,6 @@ final class PlotSession: ObservableObject, Identifiable {
                 currentRender?.resolvedConfig.sourcePath != config.sourcePath {
                 currentRender = nil
                 hoverGrid = nil
-                cursorCoord = nil
             }
             errorMessage = error.localizedDescription
             statusText = "Render failed"

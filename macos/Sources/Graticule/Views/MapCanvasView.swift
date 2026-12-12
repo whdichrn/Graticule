@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+struct HoverPosition: Equatable, Sendable {
+    let lon: Double
+    let lat: Double
+    let toleranceX: Double
+    let toleranceY: Double
+}
+
 struct CanvasGeometry: Equatable {
     let source: String
     let variable: String
@@ -23,7 +30,7 @@ struct MapCanvasView: NSViewRepresentable {
     let interactionMode: InteractionMode
     let fitRequestToken: Int
     let actualSizeRequestToken: Int
-    let onHoverCoordinate: @MainActor ((lon: Double, lat: Double)?) -> Void
+    let onHoverCoordinate: @MainActor (HoverPosition?) -> Void
     let onZoomChanged: @MainActor (Double) -> Void
     let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewTab: Bool) -> Void
 
@@ -61,7 +68,7 @@ final class MapCanvasNSView: NSView {
         clipsToBounds = true
     }
 
-    var onHoverCoordinate: ((lon: Double, lat: Double)?) -> Void = { _ in }
+    var onHoverCoordinate: (HoverPosition?) -> Void = { _ in }
     var onZoomChanged: (Double) -> Void = { _ in }
     var onBoxSelected: (Double, Double, Double, Double, Bool) -> Void = { _, _, _, _, _ in }
 
@@ -253,6 +260,7 @@ final class MapCanvasNSView: NSView {
     }
 
     private func zoom(by factor: CGFloat, anchor: CGPoint) {
+        onHoverCoordinate(nil)
         guard imageSize.width > 0 else { return }
         let clampedScale = max(0.05, min(64.0, scale * factor))
         let effectiveFactor = clampedScale / scale
@@ -271,6 +279,7 @@ final class MapCanvasNSView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        onHoverCoordinate(nil)
         guard cgImage != nil else { return }
         if event.hasPreciseScrollingDeltas && !event.modifierFlags.contains(.command) {
             offset.x += event.scrollingDeltaX
@@ -293,6 +302,7 @@ final class MapCanvasNSView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        onHoverCoordinate(nil)
         window?.makeFirstResponder(self)
         let pt = convert(event.locationInWindow, from: nil)
         let isShift = event.modifierFlags.contains(.shift)
@@ -386,6 +396,19 @@ final class MapCanvasNSView: NSView {
         }
         let u = (px - left) / max(1.0, right - left)
         let v = 1.0 - (py - top) / max(1.0, bottom - top)
-        onHoverCoordinate(hoverGrid.coordinate(u: u, v: v))
+        guard let center = hoverGrid.coordinate(u: u, v: v) else {
+            onHoverCoordinate(nil)
+            return
+        }
+        // Convert a six-point hit radius to local units for sparse tracks.
+        let du = 6 / max(1, scale * (right - left))
+        let dv = 6 / max(1, scale * (bottom - top))
+        let a = hoverGrid.coordinate(u: u + (u > 0.5 ? -du : du), v: v) ?? center
+        let b = hoverGrid.coordinate(u: u, v: v + (v > 0.5 ? -dv : dv)) ?? center
+        onHoverCoordinate(HoverPosition(
+            lon: center.lon, lat: center.lat,
+            toleranceX: hypot(a.lon - center.lon, b.lon - center.lon),
+            toleranceY: hypot(a.lat - center.lat, b.lat - center.lat)
+        ))
     }
 }

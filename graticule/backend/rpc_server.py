@@ -27,6 +27,7 @@ import numpy as np
 
 from .gmt_engine import GMTEngine, PlotConfig
 from .nc_reader import DatasetMeta, NetCDFMetadataReader
+from .sampling import ValueSampler
 
 SERVER_VERSION = "0.7.2"
 HOVER_GRID_SIZE = 65
@@ -168,6 +169,7 @@ class RPCServer:
     HEAVY_METHODS = frozenset({
         "render",
         "scan_range",
+        "sample_value",
         "run_script",
         "install_cn_border",
     })
@@ -178,6 +180,7 @@ class RPCServer:
         self._state_lock = threading.RLock()
         self._engine: Optional[GMTEngine] = None
         self._hover_cache = None
+        self._sampler = ValueSampler()
         _cleanup_stale_temp_dirs()
         self._temp_owner = tempfile.TemporaryDirectory(prefix="graticule_rpc_")
         self._preview_cache: OrderedDict[str, str] = OrderedDict()
@@ -388,6 +391,14 @@ class RPCServer:
         self._hover_cache = (key, encoded)
         return encoded
 
+    def _handle_sample_value(self, params):
+        x, y = float(params["x"]), float(params["y"])
+        tolerance = tuple(map(float, params.get("tolerance", (0, 0))))
+        if len(tolerance) != 2 or not np.isfinite([x, y, *tolerance]).all():
+            raise ValueError("Expected finite sample coordinates and tolerances.")
+        value = self._sampler.sample(params["grid_spec"], x, y, bool(params.get("is_geographic", True)), tolerance)
+        return {"value": value}
+
     def _handle_scan_range(self, params: Dict[str, Any]) -> Dict[str, Any]:
         engine = self._get_engine()
         grid_spec = str(params.get("grid_spec") or "")
@@ -528,6 +539,7 @@ class RPCServer:
             "get_cpt_options": self._handle_get_cpt_options,
             "render": self._handle_render,
             "scan_range": self._handle_scan_range,
+            "sample_value": self._handle_sample_value,
             "selection_region": self._handle_selection_region,
             "generate_script": self._handle_generate_script,
             "parse_script": self._handle_parse_script,

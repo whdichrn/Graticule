@@ -19,7 +19,9 @@ import netCDF4
 import numpy as np
 
 
-_CACHE_LOCK = threading.RLock()
+# Both RPC worker pools can access the same process-wide NetCDF library.
+# Serialize native file operations, leaving GMT subprocesses independent.
+NETCDF_LOCK = threading.RLock()
 _CACHE_DIR = os.path.join(tempfile.gettempdir(), "graticule_npz_cache")
 _CREATED_FILES: "OrderedDict[str, str]" = OrderedDict()
 _MAX_CACHE_ENTRIES = 16
@@ -35,7 +37,7 @@ def is_npz_path(file_path: str) -> bool:
 
 
 def _cleanup_cache() -> None:
-    with _CACHE_LOCK:
+    with NETCDF_LOCK:
         for path in list(_CREATED_FILES.values()):
             try:
                 os.unlink(path)
@@ -259,7 +261,7 @@ def resolve_nc_path(file_path: str) -> str:
     digest = hashlib.sha256(f"{abs_path}|{stat.st_mtime_ns}|{stat.st_size}".encode("utf-8")).hexdigest()[:24]
     cached_nc = os.path.join(_CACHE_DIR, f"graticule_{digest}.nc")
 
-    with _CACHE_LOCK:
+    with NETCDF_LOCK:
         if os.path.isfile(cached_nc):
             _CREATED_FILES[digest] = cached_nc
             _CREATED_FILES.move_to_end(digest)

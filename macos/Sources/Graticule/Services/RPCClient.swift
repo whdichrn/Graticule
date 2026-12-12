@@ -397,6 +397,17 @@ actor RPCClient {
         return try await call(method: "render", params: params)
     }
 
+    func sampleValue(at point: HoverPosition, config: PlotConfig) async throws -> Double? {
+        struct Sample: Decodable { let value: Double? }
+        let sample: Sample = try await call(method: "sample_value", params: [
+            "grid_spec": config.gridSpec,
+            "is_geographic": config.isGeographic,
+            "x": point.lon, "y": point.lat,
+            "tolerance": [point.toleranceX, point.toleranceY]
+        ])
+        return sample.value
+    }
+
     func selectionRegion(
         u0: Double,
         v0: Double,

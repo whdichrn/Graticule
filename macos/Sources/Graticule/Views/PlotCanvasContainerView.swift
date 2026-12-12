@@ -39,10 +39,10 @@ struct PlotCanvasContainerView: View {
                         fitRequestToken: session.fitRequestToken,
                         actualSizeRequestToken: session.actualSizeRequestToken,
                         onHoverCoordinate: { coord in
-                            session.cursorCoord = coord
+                            session.readout.position = coord
                         },
                         onZoomChanged: { scale in
-                            session.zoomScale = scale
+                            session.readout.zoomScale = scale
                         },
                         onBoxSelected: { u0, v0, u1, v1, forceNewTab in
                             Task {
@@ -191,48 +191,11 @@ struct PlotCanvasContainerView: View {
                 Divider()
             }
 
-            HStack(spacing: 12) {
-                if let coord = session.cursorCoord {
-                    let coordText = isGeo
-                        ? String(format: "Lon %.3f°  Lat %.3f°", coord.lon, coord.lat)
-                        : String(format: "X %.4g  Y %.4g", coord.lon, coord.lat)
-                    Text(coordText)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.primary)
-                } else {
-                    Text(isGeo ? "Lon --  Lat --" : "X --  Y --")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-
-                Divider()
-                    .frame(height: 12)
-
-                Text(String(format: "%.0f%%", session.zoomScale * 100.0))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-
-                if let region = session.config?.region, region.count == 4 {
-                    Divider()
-                        .frame(height: 12)
-                    Text(RegionEntry.formatRegionLabel(region, isGeographic: isGeo))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 8)
-
-                if session.isRendering {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-
-                Text(session.statusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
+            CanvasStatus(
+                readout: session.readout, rpc: workspace.rpc, render: session.currentRender,
+                variable: variable, isGeographic: isGeo, isRendering: session.isRendering,
+                status: session.statusText
+            )
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
@@ -301,6 +264,61 @@ struct PlotCanvasContainerView: View {
         session.config?.sliceIndices[dim] = newIndex
         if renderNow {
             session.scheduleRender(delayMs: 40)
+        }
+    }
+}
+
+private struct CanvasStatus: View {
+    @ObservedObject var readout: CanvasReadout
+    let rpc: RPCClient
+    let render: RenderResult?
+    let variable: VarMeta?
+    let isGeographic: Bool
+    let isRendering: Bool
+    let status: String
+    @State private var sample: Double?
+    @State private var hideTime = false
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let p = readout.position {
+                Text(isGeographic
+                     ? String(format: "Lon %.3f°  Lat %.3f°", p.lon, p.lat)
+                     : String(format: "X %.4g  Y %.4g", p.lon, p.lat))
+                if let variable, !isRendering {
+                    Divider().frame(height: 12)
+                    let value = sample.map { String(format: "%.6g", $0) } ?? "—"
+                    let unit = sample == nil || variable.units == "1" ? "" : " \(variable.units)"
+                    Text("\(variable.name) \(value)\(unit)")
+                        .help("Nearest source value at the displayed coordinates, before cartographic masking.")
+                }
+            } else if let region = render?.resolvedConfig.region, region.count == 4 {
+                Text(RegionEntry.formatRegionLabel(region, isGeographic: isGeographic))
+            }
+            Spacer(minLength: 4)
+            if isRendering { ProgressView().controlSize(.small) }
+            if !hideTime { Text(status).foregroundStyle(.secondary).layoutPriority(-1) }
+            Text(String(format: "%.0f%%", readout.zoomScale * 100)).foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .font(.caption.monospacedDigit())
+        .task(id: readout.position) {
+            sample = nil
+            guard let p = readout.position, let config = render?.resolvedConfig,
+                  !config.gridSpec.isEmpty, !isRendering else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(140))
+                let value = try await rpc.sampleValue(at: p, config: config)
+                if !Task.isCancelled { sample = value }
+            } catch {
+                // A cancelled lookup or unavailable source leaves the readout empty.
+            }
+        }
+        .task(id: status) {
+            hideTime = false
+            guard status.hasPrefix("Rendered in ") else { return }
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { withAnimation { hideTime = true } }
         }
     }
 }

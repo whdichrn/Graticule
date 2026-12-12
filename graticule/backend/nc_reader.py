@@ -9,7 +9,7 @@ import os
 import xarray as xr
 import numpy as np
 
-from .npz_cache import resolve_nc_path
+from .npz_cache import NETCDF_LOCK, resolve_nc_path
 
 
 @dataclass
@@ -111,8 +111,7 @@ class NetCDFMetadataReader:
             raise FileNotFoundError(f"File not found: {file_path}")
 
         readable_path = resolve_nc_path(file_path)
-        ds = xr.open_dataset(readable_path, decode_times=True)
-        try:
+        with NETCDF_LOCK, xr.open_dataset(readable_path, decode_times=True) as ds:
             dimensions = {str(k): int(v) for k, v in ds.sizes.items()}
 
             # Spatial coordinate arrays are not copied into millions of Python objects.
@@ -271,8 +270,6 @@ class NetCDFMetadataReader:
                 variables=variables,
                 global_attrs=global_attrs
             )
-        finally:
-            ds.close()
 
     @classmethod
     def _identify_axes(cls, dims: List[str], ds=None) -> Tuple[Optional[str], Optional[str], List[str]]:
