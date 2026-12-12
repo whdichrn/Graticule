@@ -465,6 +465,62 @@ def test_categorical_flag_values_detection_and_render(engine, tmp_path):
     assert restored_titled.colorbar_title == '1'
 
 
+def test_chunked_sampling_keeps_decoded_bands_in_cache(engine):
+    # Simulate a wide compressed grid without allocating its data.
+    class Grid:
+        shape = (21600, 43200)
+        dtype = np.dtype("i4")
+
+        def __init__(self):
+            self.reads = []
+
+        def chunking(self):
+            return [720, 1440]
+
+        def get_var_chunk_cache(self):
+            return 64 * 1024**2, 1000, 0.75
+
+        def __getitem__(self, key):
+            row, cols = key
+            self.reads.append((row, cols.start // 1440, (cols.stop - 1) // 1440))
+            return row * self.shape[1] + np.arange(cols.start, cols.stop)
+
+    var = Grid()
+    rows = np.array([719, 718, 718, 0])
+    cols = np.r_[np.arange(43000, 43200, 20), np.arange(0, 43000, 20), 0]
+    result = engine._sample_grid(var, (), rows, cols)
+    np.testing.assert_array_equal(result, rows[:, None] * var.shape[1] + cols)
+    # Each group of columns is exhausted before its tiles can be evicted.
+    active = {}
+    for row, left, right in var.reads:
+        assert (right - left + 1) * 720 * 1440 * 4 <= var.get_var_chunk_cache()[0]
+        active.setdefault((left, right), []).append(row)
+    assert list(active.values()) == [[719, 718, 0]] * len(active)
+    assert len(var.reads) == 3 * len(active)
+    assert [x for lo, hi in active for x in range(lo, hi + 1)] == list(range(30))
+
+
+def test_chunked_sampling_preserves_packing_slice_and_wrap(engine, tmp_path):
+    from netCDF4 import Dataset
+
+    with Dataset(tmp_path / "packed.nc", "w") as ds:
+        for name, length in [("time", 2), ("lat", 6), ("lon", 12)]:
+            ds.createDimension(name, length)
+        z = ds.createVariable("z", "i4", ("time", "lat", "lon"), zlib=True,
+                              chunksizes=(1, 3, 4), fill_value=-999)
+        values = np.arange(72).reshape(6, 12)
+        values[2, 11] = -999
+        z[1] = values
+        z.scale_factor = 0.001
+        z.add_offset = -10.
+        z.set_var_chunk_cache(size=1024, nelems=3)
+        rows = np.array([5, 2, 2, 1, 0])
+        cols = np.array([11, 10, 0, 1, 4, 11])
+        actual = engine._sample_grid(z, (1,), rows, cols)
+        expected = z[1][:][np.ix_(rows, cols)].filled(np.nan)
+        np.testing.assert_allclose(actual, expected, rtol=1e-6, equal_nan=True)
+
+
 def test_preview_masked_integer_grid(engine, tmp_path):
     import xarray as xr
     src = tmp_path / "integer.nc"

@@ -66,7 +66,7 @@ struct PlotCanvasContainerView: View {
                     VStack(spacing: 10) {
                         ProgressView()
                             .controlSize(.regular)
-                        Text("Rendering map with GMT…")
+                        Text("Preparing map…")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -305,7 +305,10 @@ private struct CanvasStatus: View {
             Spacer(minLength: 4)
             if isRendering { ProgressView().controlSize(.small) }
             if !hideTime { Text(status).foregroundStyle(.secondary).layoutPriority(-1) }
-            Text(String(format: "%.0f%%", readout.zoomScale * 100)).foregroundStyle(.secondary)
+            if render != nil {
+                Text(String(format: "Zoom %.0f%%", readout.zoomScale * 100))
+                    .foregroundStyle(.secondary)
+            }
         }
         .lineLimit(1)
         .frame(minHeight: 16)

@@ -584,6 +584,40 @@ class GMTEngine:
         est_ny = min(ny, max(1.0, span_y / dy + 1.0))
         return est_nx * est_ny
 
+    @staticmethod
+    def _sample_grid(var, indices, rows, cols):
+        """Gather source samples in output order without rereading compressed tiles."""
+        out = np.empty((len(rows), len(cols)), dtype=np.float32)
+        chunks = var.chunking()
+        span = var.shape[-1]
+        if chunks and chunks != "contiguous":
+            # Keep the band of chunks touched by each row in the HDF5 cache.
+            # Full-width reads can evict and repeatedly decompress the same chunks.
+            chunk_bytes = math.prod(chunks) * var.dtype.itemsize
+            budget = 16 * 1024**2
+            cache_bytes, slots, _ = var.get_var_chunk_cache()
+            if cache_bytes < 2 * budget:
+                var.set_var_chunk_cache(size=2 * budget)
+            per_band = max(1, min(budget // chunk_bytes, slots // 2))
+            span = chunks[-1] * per_band
+
+        # Group by source column, preserving wrapped longitudes and reversed
+        # axes in the output. Only decode the rows needed for the preview.
+        bands = cols // span
+        for band in np.unique(bands):
+            dst = np.flatnonzero(bands == band)
+            src = cols[dst]
+            left, right = int(src.min()), int(src.max()) + 1
+            local_cols = src - left
+            for i, row in enumerate(rows):
+                if i and row == rows[i - 1]:
+                    out[i, dst] = out[i - 1, dst]
+                    continue
+                data = var[indices + (int(row), slice(left, right))]
+                selected = data[local_cols]
+                out[i, dst] = np.ma.asarray(selected, dtype=np.float32).filled(np.nan)
+        return out
+
     def _fast_netcdf_subgrid(
         self,
         grid_spec: str,
@@ -592,7 +626,7 @@ class GMTEngine:
         max_nx: int = 2000,
         max_ny: int = 1000,
     ) -> bool:
-        """Row-wise contiguous NetCDF decimation for massive grids without loading full arrays into RAM."""
+        """Decimate a regular NetCDF grid without loading the full array into RAM."""
         file_path, var_name, slice_tuple = self._parse_grid_spec(grid_spec)
         if not os.path.isfile(file_path):
             return False
@@ -700,28 +734,8 @@ class GMTEngine:
                 else:
                     src_x_idx = np.clip(np.rint((out_x - float(x_vals[0])) / dx_signed).astype(np.int64), 0, nx_src - 1)
 
-                x_lo = int(src_x_idx.min())
-                x_hi = int(src_x_idx.max())
-                use_slice_x = (x_hi - x_lo + 1) <= max(2, nx_src // 2)
-                local_x_idx = (src_x_idx - x_lo) if use_slice_x else src_x_idx
-
                 var.set_auto_maskandscale(True)
-                out = np.empty((target_ny, target_nx), dtype=np.float32)
-                last_sy = None
-                last_row = None
-
-                for row_out_idx, sy in enumerate(src_y_idx):
-                    sy_int = int(sy)
-                    if sy_int != last_sy:
-                        if use_slice_x:
-                            raw_row = var[slice_tuple + (sy_int, slice(x_lo, x_hi + 1))]
-                        else:
-                            raw_row = var[slice_tuple + (sy_int, slice(None))]
-                        # Gather before converting. Integer arrays cannot be filled with NaN.
-                        selected = raw_row[local_x_idx]
-                        last_row = np.ma.asarray(selected, dtype=np.float32).filled(np.nan)
-                        last_sy = sy_int
-                    out[row_out_idx] = last_row
+                out = self._sample_grid(var, slice_tuple, src_y_idx, src_x_idx)
 
                 with netCDF4.Dataset(target_path, "w", format="NETCDF4_CLASSIC") as dst:
                     dst.Conventions = "CF-1.7"
