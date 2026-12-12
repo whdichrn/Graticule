@@ -19,13 +19,11 @@ struct PlotInspectorView: View {
 
             Divider()
 
-            switch session.config == nil ? InspectorTab.info : session.selectedInspectorTab {
-            case .map:
-                mapInspectorForm
-            case .style:
-                styleInspectorForm
-            case .info:
-                DatasetInfoView(workspace: workspace, session: session)
+            // The split view owns the width. Never feed a page's intrinsic
+            // size (including the active field editor) back to the divider.
+            GeometryReader { bounds in
+                inspectorPage
+                    .frame(width: bounds.size.width, height: bounds.size.height)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -46,6 +44,18 @@ struct PlotInspectorView: View {
             centerLonText = ProjectionCenterHelper.formattedCentralMeridian(from: session.config?.projection ?? "")
             customCptText = session.config?.cpt ?? ""
             levelsText = "\(session.config?.cptLevels ?? 16)"
+        }
+    }
+
+    @ViewBuilder
+    private var inspectorPage: some View {
+        switch session.config == nil ? InspectorTab.info : session.selectedInspectorTab {
+        case .map:
+            mapInspectorForm
+        case .style:
+            styleInspectorForm
+        case .info:
+            DatasetInfoView(workspace: workspace, session: session)
         }
     }
 
@@ -527,21 +537,22 @@ struct PlotInspectorView: View {
                     Stepper("Tick size: \(Int(session.config?.annotationSize ?? 10)) pt", value: binding(\.annotationSize), in: 6...36)
                     Stepper("Label size: \(Int(session.config?.labelSize ?? 11)) pt", value: binding(\.labelSize), in: 6...36)
 
-                    HStack {
-                        Text("Tick interval X/Y")
+                    HStack(spacing: 6) {
+                        Text("X / Y ticks")
                             .foregroundStyle(.secondary)
+                            .frame(width: 90, alignment: .leading)
                         TextField("", value: binding(\.xInterval), format: .number, prompt: Text("Auto"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 60)
+                            .frame(minWidth: 0, maxWidth: .infinity)
                         TextField("", value: binding(\.yInterval), format: .number, prompt: Text("Auto"))
                             .labelsHidden()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 60)
+                            .frame(minWidth: 0, maxWidth: .infinity)
                     }
 
-                    TextField("Frame sides", text: binding(\.frameSides))
-                    TextField("Coast pen", text: binding(\.coastPen))
+                    optionField("Frame sides", \.frameSides)
+                    optionField("Coast pen", \.coastPen)
 
                     if !isTrack {
                         Picker("Grid resampling", selection: binding(\.interpolation)) {
@@ -560,16 +571,11 @@ struct PlotInspectorView: View {
                         Toggle("Fast preview for large grids", isOn: binding(\.preview))
                     }
 
-                    TextField(isTrack ? "plot args" : "grdimage args", text: binding(\.extraArgs))
-                        .font(.system(.caption, design: .monospaced))
-                    TextField("makecpt args", text: binding(\.makecptArgs))
-                        .font(.system(.caption, design: .monospaced))
-                    TextField("coast args", text: binding(\.coastArgs))
-                        .font(.system(.caption, design: .monospaced))
-                    TextField("colorbar args", text: binding(\.colorbarArgs))
-                        .font(.system(.caption, design: .monospaced))
-                    TextField("gmt.conf", text: binding(\.gmtConf))
-                        .font(.system(.caption, design: .monospaced))
+                    optionField(isTrack ? "plot args" : "grdimage args", \.extraArgs)
+                    optionField("makecpt args", \.makecptArgs)
+                    optionField("coast args", \.coastArgs)
+                    optionField("colorbar args", \.colorbarArgs)
+                    optionField("gmt.conf", \.gmtConf)
 
                     HStack {
                         Button("Plain Frame") {
@@ -594,6 +600,19 @@ struct PlotInspectorView: View {
             }
         }
         .formStyle(.grouped)
+    }
+
+    private func optionField(_ label: String, _ keyPath: WritableKeyPath<PlotConfig, String>) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 90, alignment: .leading)
+            TextField(label, text: binding(keyPath))
+                .labelsHidden()
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.callout, design: .monospaced))
+                .frame(minWidth: 0, maxWidth: .infinity)
+        }
     }
 
     private func rangeField(_ label: String, index: Int, limits: [Double]?) -> some View {
@@ -646,8 +665,13 @@ struct InspectorTabs: NSViewRepresentable {
     func updateNSView(_ control: NSSegmentedControl, context: Context) {
         context.coordinator.selection = $selection
         for (index, tab) in InspectorTab.allCases.enumerated() {
-            control.setEnabled(hasPlot || tab == .info, forSegment: index)
-            if tab == (hasPlot ? selection : .info) { control.selectedSegment = index }
+            let enabled = hasPlot || tab == .info
+            if control.isEnabled(forSegment: index) != enabled {
+                control.setEnabled(enabled, forSegment: index)
+            }
+            if tab == (hasPlot ? selection : .info), control.selectedSegment != index {
+                control.selectedSegment = index
+            }
         }
     }
 

@@ -16,9 +16,9 @@ struct ScriptEditorSheet: View {
         VStack(spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("GMT Modern Mode Script")
+                    Text("GMT Script")
                         .font(.headline)
-                    Text("Edit parameters and sync back to controls, or execute bash directly.")
+                    Text("Apply supported options to the plot or run the full script in Bash.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -27,9 +27,11 @@ struct ScriptEditorSheet: View {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(scriptText, forType: .string)
                 }
+                .disabled(isLoading || scriptText.isEmpty)
                 Button("Export .sh…") {
-                    workspace.exportScript(for: session.id)
+                    workspace.exportScript(for: session.id, editedScript: scriptText)
                 }
+                .disabled(isLoading || scriptText.isEmpty)
             }
 
             if isLoading {
@@ -63,16 +65,17 @@ struct ScriptEditorSheet: View {
 
                 Spacer()
 
-                Button("Run Directly") {
+                if isRunning { ProgressView().controlSize(.small) }
+                Button("Run in Bash") {
                     Task { await runDirectly() }
                 }
-                .disabled(isLoading || isRunning)
+                .disabled(isLoading || isRunning || scriptText.isEmpty)
 
-                Button("Apply to GUI & Render") {
+                Button("Apply & Render") {
                     Task { await applyAndRender() }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isLoading || isRunning)
+                .disabled(isLoading || isRunning || scriptText.isEmpty)
             }
         }
         .padding(18)

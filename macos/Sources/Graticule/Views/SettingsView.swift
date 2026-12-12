@@ -6,7 +6,7 @@ struct SettingsView: View {
     @ObservedObject var environment: BackendEnvironment
 
     @State private var associations: [FileAssociationManager.AssociationStatus] = []
-    @State private var registrationMessage: String?
+    @State private var registrationError: String?
     @State private var isRegistering = false
     @State private var isTestingBackend = false
 
@@ -32,80 +32,133 @@ struct SettingsView: View {
                     Label("File Types", systemImage: "doc.badge.gearshape")
                 }
         }
-        .padding(16)
-        .frame(width: 580, height: 500)
-        .onAppear {
-            refreshAssociations()
-        }
+        .frame(width: 580, height: 460)
     }
 
     private var generalTab: some View {
         Form {
-            Section("On Open Dataset") {
-                Picker("Behavior", selection: $environment.datasetOpenBehavior) {
+            Section("Datasets and Regions") {
+                Picker("When opening a dataset", selection: $environment.datasetOpenBehavior) {
                     ForEach(DatasetOpenBehavior.allCases) { mode in
                         Text(mode.label).tag(mode)
                     }
                 }
-                .pickerStyle(.radioGroup)
-            }
-
-            Section("Subregion Selection") {
-                Picker("Box-select default action", selection: $environment.boxSelectOpensNewTab) {
-                    Text("Drill down in current tab (Path Bar)").tag(false)
-                    Text("Open in a new native tab").tag(true)
+                .pickerStyle(.menu)
+                Text(openBehaviorHint)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("Open selected region in", selection: $environment.boxSelectOpensNewTab) {
+                    Text("Current Tab").tag(false)
+                    Text("New Tab").tag(true)
                 }
-                .pickerStyle(.radioGroup)
-                Text("Tip: Hold Option (⌥) while dragging a box to open in a new tab anytime.")
+                .pickerStyle(.segmented)
+                Text("Hold Option while dragging to open the region in a new tab.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
 
-            Section("Preview Quality") {
-                Toggle("Fast LOD preview for large grids (>3M points)", isOn: $environment.defaultPreviewLOD)
-                Stepper("Default preview DPI: \(environment.defaultPreviewDPI)", value: $environment.defaultPreviewDPI, in: 72...300, step: 25)
-            }
-
-            Section("Map Borders") {
-                Toggle("Enable GMT-China CN-border options", isOn: $environment.enableCNBorders)
-                Text("Show CN-border L1/La choices in Inspector Borders and dataset controls in Environment.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+            Section("Maps") {
+                Toggle("Use fast previews for large grids", isOn: $environment.defaultPreviewLOD)
+                Stepper(value: $environment.defaultPreviewDPI, in: 72...300, step: 25) {
+                    HStack {
+                        Text("Preview resolution")
+                        Spacer()
+                        Text("\(environment.defaultPreviewDPI) dpi")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Toggle("Show GMT-China border options", isOn: $environment.enableCNBorders)
+                if environment.enableCNBorders {
+                    Text("Install or update the border dataset in Environment.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)
     }
 
+    private var openBehaviorHint: String {
+        switch environment.datasetOpenBehavior {
+        case .smart: return "Plot automatically when exactly one variable can be plotted. Otherwise, show Info."
+        case .inspectOnly: return "Show metadata first. Double-click a variable in the sidebar to plot it."
+        case .alwaysPlot: return "Plot the first available variable in each dataset."
+        }
+    }
+
     private var environmentTab: some View {
         Form {
-            Section("Runtime Paths (Blank = Auto-Detect)") {
-                pathRow(
-                    title: "Python",
-                    placeholder: environment.resolvedPythonPath ?? "Not found",
-                    text: $environment.pythonPathOverride
-                )
-                pathRow(
-                    title: "GMT 6",
-                    placeholder: environment.resolvedGMTPath ?? "Auto via Python / PATH",
-                    text: $environment.gmtPathOverride
-                )
-                pathRow(
-                    title: "Source Root",
-                    placeholder: environment.resolvedSourceRoot ?? "Not found",
-                    text: $environment.sourceRootOverride,
-                    chooseDirectory: true
-                )
-                if environment.enableCNBorders {
-                    pathRow(
-                        title: "CN-border",
-                        placeholder: workspace.cnBorderStatus?.defaultDir ?? "~/.gmt/china-geospatial-data",
-                        text: $environment.cnBorderDirOverride,
-                        chooseDirectory: true
-                    )
+            Section {
+                HStack {
+                    if isTestingBackend {
+                        ProgressView().controlSize(.small)
+                        Text("Testing backend…")
+                    } else if workspace.backendError != nil {
+                        Label("Backend needs attention", systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    } else if let info = workspace.serverInfo {
+                        Label("GMT \(info.gmtVersion) ready", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        Label("Backend idle", systemImage: "circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Restart & Test") {
+                        isTestingBackend = true
+                        Task {
+                            await workspace.restartBackend()
+                            isTestingBackend = false
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(isTestingBackend)
+                }
+                if let error = workspace.backendError, !isTestingBackend {
+                    Text(error)
+                        .font(.callout)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+                if let info = workspace.serverInfo {
+                    DisclosureGroup("Active Paths") {
+                        activePath("Python", info.python)
+                        activePath("GMT", info.gmtBin)
+                        activePath("Ghostscript", info.gsBin ?? "Not found")
+                    }
+                    .disclosureGroupStyle(InspectorDisclosureStyle())
                 }
             }
 
-            if workspace.environment.enableCNBorders {
+            Section {
+                pathRow("Python", text: $environment.pythonPathOverride)
+                pathRow("GMT 6", text: $environment.gmtPathOverride)
+                pathRow("Source root", text: $environment.sourceRootOverride, chooseDirectory: true)
+                    .help("Folder containing the graticule Python package")
+                if environment.enableCNBorders {
+                    pathRow("CN-border", text: $environment.cnBorderDirOverride, chooseDirectory: true)
+                        .help(workspace.cnBorderStatus?.defaultDir ?? "~/.gmt/china-geospatial-data")
+                }
+                HStack {
+                    Text("Leave paths empty for automatic detection. Restart to apply changes.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Reset Paths") { environment.resetOverridesToAutoDetect() }
+                        .disabled([environment.pythonPathOverride, environment.gmtPathOverride,
+                                   environment.sourceRootOverride, environment.cnBorderDirOverride].allSatisfy(\.isEmpty))
+                }
+            } header: {
+                Text("Path Overrides")
+            } footer: {
+                Text("Requires Python 3.9+ with NumPy, xarray and netCDF4, GMT 6 and Ghostscript.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if environment.enableCNBorders {
                 Section("GMT-China CN-border Dataset") {
                     HStack {
                         if let status = workspace.cnBorderStatus, status.installed {
@@ -122,7 +175,7 @@ struct SettingsView: View {
                             if workspace.isDownloadingCNBorder {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Text("Download / Update CN-border")
+                                Text("Download or Update")
                             }
                         }
                         .disabled(workspace.isDownloadingCNBorder)
@@ -140,123 +193,83 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Backend Status") {
-                if let info = workspace.serverInfo {
-                    LabeledContent("GMT Version", value: info.gmtVersion)
-                    LabeledContent("GMT Binary", value: info.gmtBin)
-                    LabeledContent("Ghostscript (gs)", value: info.gsBin ?? environment.resolvedGhostscriptPath ?? "Not found (install ghostscript)")
-                    LabeledContent("Python", value: info.python)
-                } else if let err = workspace.backendError {
-                    Text(err)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                } else {
-                    Text("Backend starts automatically when needed.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Text("Requires Python 3.9+ (numpy, xarray, netCDF4), GMT 6, and Ghostscript (gs) via micromamba/conda, Homebrew, or MacPorts.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-
-                HStack {
-                    Button("Auto-Detect") {
-                        workspace.environment.resetOverridesToAutoDetect()
-                    }
-                    Spacer()
-                    Button {
-                        Task {
-                            isTestingBackend = true
-                            await workspace.restartBackend()
-                            isTestingBackend = false
-                        }
-                    } label: {
-                        if isTestingBackend {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Text("Restart & Test Backend")
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
         }
         .formStyle(.grouped)
     }
 
-    private var fileTypesTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Register Graticule as the default macOS application for NetCDF, HDF, and GMT grid files.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-
-            Table(associations) {
-                TableColumn("Extension") { item in
-                    Text(".\(item.ext)")
-                        .font(.system(.body, design: .monospaced))
-                }
-                .width(80)
-                TableColumn("UTI") { item in
-                    Text(item.utiIdentifier)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                TableColumn("Current Default App") { item in
-                    HStack(spacing: 6) {
-                        Image(systemName: item.isDefault ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(item.isDefault ? .green : .secondary)
-                        Text(item.currentAppName)
-                    }
-                }
-            }
-
-            if let registrationMessage {
-                Text(registrationMessage)
-                    .font(.caption)
-                    .foregroundStyle(registrationMessage.hasPrefix("Error") ? .red : .green)
-            }
-
-            HStack {
-                Button("Refresh") {
-                    refreshAssociations()
-                }
-                Spacer()
-                Button {
-                    Task {
-                        isRegistering = true
-                        registrationMessage = nil
-                        defer { isRegistering = false }
-                        do {
-                            let res = try await FileAssociationManager.registerAsDefaultForAll()
-                            registrationMessage = "Registered \(res.count) extensions as default."
-                            refreshAssociations()
-                        } catch {
-                            registrationMessage = "Error: \(error.localizedDescription)"
-                        }
-                    }
-                } label: {
-                    if isRegistering {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("Set Graticule as Default for All")
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-            }
+    private func activePath(_ title: String, _ path: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).foregroundStyle(.secondary)
+            Text(path)
+                .font(.callout.monospaced())
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
         }
     }
 
-    @ViewBuilder
-    private func pathRow(title: String, placeholder: String, text: Binding<String>, chooseDirectory: Bool = false) -> some View {
+    private var fileTypesTab: some View {
+        Form {
+            Section("Default Application") {
+                ForEach(associations) { item in
+                    HStack {
+                        Text(".\(item.ext)").monospaced()
+                        Spacer()
+                        Text(item.currentAppName)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        if item.isDefault {
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .accessibilityLabel("Graticule is the default")
+                        }
+                    }
+                    .help([item.utiIdentifier, item.currentAppURL?.path].compactMap { $0 }.joined(separator: "\n"))
+                }
+            }
+            Section {
+                HStack {
+                    let count = associations.filter(\.isDefault).count
+                    Text("This copy is the default for \(count) of \(associations.count) types.")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Refresh") { refreshAssociations() }
+                    Button("Set as Default for All") {
+                        isRegistering = true
+                        registrationError = nil
+                        Task {
+                            defer {
+                                refreshAssociations()
+                                isRegistering = false
+                            }
+                            do {
+                                _ = try await FileAssociationManager.registerAsDefaultForAll()
+                            } catch {
+                                registrationError = error.localizedDescription
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(count == associations.count)
+                }
+                .disabled(isRegistering)
+                if isRegistering { ProgressView().controlSize(.small) }
+                if let registrationError { Text(registrationError).foregroundStyle(.red).textSelection(.enabled) }
+            }
+        }
+        .formStyle(.grouped)
+        .onAppear { refreshAssociations() }
+    }
+
+    private func pathRow(_ title: String, text: Binding<String>, chooseDirectory: Bool = false) -> some View {
         HStack {
             Text(title)
                 .frame(width: 85, alignment: .leading)
-            TextField("", text: text, prompt: Text(placeholder))
+            TextField(title, text: text, prompt: Text("Automatic"))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)
-                .font(.caption.monospaced())
+                .font(.callout.monospaced())
+                .frame(minWidth: 0, maxWidth: .infinity)
+                .help(text.wrappedValue.isEmpty ? "Automatically detected" : text.wrappedValue)
             Button("Browse…") {
                 let panel = NSOpenPanel()
                 panel.canChooseFiles = !chooseDirectory

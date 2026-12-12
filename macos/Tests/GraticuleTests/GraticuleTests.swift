@@ -457,7 +457,25 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
-    func testStyleInspectorWidthAcrossRangeModes() {
+    func testWorkspaceTabIsPreparedOffscreen() {
+        _ = NSApplication.shared
+        let workspace = WorkspaceManager.shared
+        let session = workspace.session(for: UUID())
+        defer { workspace.unregisterSession(id: session.id) }
+        let parent = NSWindow(contentRect: NSRect(x: 80, y: 100, width: 1100, height: 700),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
+        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        let child = WorkspaceWindowView.makeTab(for: session, in: workspace, parent: parent)
+        XCTAssertFalse(child.isVisible)
+        XCTAssertTrue(session.window === child)
+        XCTAssertEqual(child.tabbingIdentifier, parent.tabbingIdentifier)
+        XCTAssertEqual(child.tabbingMode, .preferred)
+        XCTAssertEqual(child.frame.width, parent.frame.width, accuracy: 0.5)
+        child.contentViewController = nil
+    }
+
+    @MainActor
+    func testInspectorWidthAcrossPagesAndRangeModes() throws {
         _ = NSApplication.shared
         let session = PlotSession()
         session.selectedInspectorTab = .style
@@ -468,6 +486,17 @@ final class GraticuleTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let initialWidth = host.fittingSize.width
         XCTAssertGreaterThan(initialWidth, 0)
+        let tabs = try XCTUnwrap(findView(NSSegmentedControl.self, in: host))
+        XCTAssertEqual(tabs.label(forSegment: 0), "Info")
+        let tabWidth = tabs.frame.width
+        for tab in [InspectorTab.map, .info, .style] {
+            session.selectedInspectorTab = tab
+            host.layoutSubtreeIfNeeded()
+            XCTAssertEqual(host.fittingSize.width, initialWidth, accuracy: 0.5)
+            XCTAssertTrue(tabs.isDescendant(of: host))
+            XCTAssertEqual(tabs.frame.width, tabWidth, accuracy: 0.5)
+            XCTAssertEqual(tabs.label(forSegment: tabs.selectedSegment), tab.rawValue)
+        }
         for mode in [ColorRangeMode.manual, .symmetric, .automatic] {
             session.config?.setRangeMode(mode, displayedRange: [-123456.789012, 987654.321098])
             host.layoutSubtreeIfNeeded()

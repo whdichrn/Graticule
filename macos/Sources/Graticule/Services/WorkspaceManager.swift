@@ -57,7 +57,7 @@ final class PlotSession: ObservableObject, Identifiable {
     @Published var fitRequestToken: Int = 0
     @Published var actualSizeRequestToken: Int = 0
     @Published var selectedInspectorTab: InspectorTab = .info
-    var parentWindowIDForTabbing: ObjectIdentifier?
+    weak var window: NSWindow?
 
     var canvasPixels: [Int]?
     private let previews = PreviewQueue()
@@ -65,10 +65,9 @@ final class PlotSession: ObservableObject, Identifiable {
     private var renderGeneration: Int = 0
     private weak var workspace: WorkspaceManager?
 
-    init(id: UUID = UUID(), workspace: WorkspaceManager? = nil, parentWindowIDForTabbing: ObjectIdentifier? = nil) {
+    init(id: UUID = UUID(), workspace: WorkspaceManager? = nil) {
         self.id = id
         self.workspace = workspace
-        self.parentWindowIDForTabbing = parentWindowIDForTabbing
     }
 
     func attach(workspace: WorkspaceManager) {
@@ -250,6 +249,7 @@ final class WorkspaceManager: ObservableObject {
     @Published var cnBorderError: String?
 
     var openWindowHandler: ((UUID) -> Void)?
+    private var tabWindows: [UUID: NSWindow] = [:]
     private var didStartBackend = false
     private var envCancellable: AnyCancellable?
 
@@ -426,6 +426,7 @@ final class WorkspaceManager: ObservableObject {
 
     func unregisterSession(id: UUID) {
         sessions[id]?.invalidatePreview()
+        tabWindows.removeValue(forKey: id)
         sessions.removeValue(forKey: id)
         sessionOrder.removeAll { $0 == id }
         if activeSessionID == id {
@@ -434,13 +435,21 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func spawnNewTab(from parentWindow: NSWindow? = nil) -> PlotSession {
-        let targetParent = parentWindow ?? NSApp.keyWindow
-        let parentID = targetParent.map(ObjectIdentifier.init)
-        let session = PlotSession(workspace: self, parentWindowIDForTabbing: parentID)
+        let source = parentWindow?.tabbingIdentifier == WorkspaceWindowView.tabbingIdentifier
+            ? parentWindow : activeSessionID.flatMap { sessions[$0]?.window }
+        let session = PlotSession(workspace: self)
         sessions[session.id] = session
         sessionOrder.append(session.id)
         activeSessionID = session.id
-        openWindowHandler?(session.id)
+        if let source {
+            let parent = source.tabGroup?.selectedWindow ?? source
+            let window = WorkspaceWindowView.makeTab(for: session, in: self, parent: parent)
+            tabWindows[session.id] = window
+            parent.addTabbedWindow(window, ordered: .above)
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindowHandler?(session.id)
+        }
         return session
     }
 
@@ -530,7 +539,7 @@ final class WorkspaceManager: ObservableObject {
                           current.datasetPath == meta.filePath {
                     targetSession = current
                 } else {
-                    targetSession = spawnNewTab(from: NSApp.keyWindow)
+                    targetSession = spawnNewTab(from: preferredSessionID.flatMap { sessions[$0]?.window })
                 }
 
                 let shouldAutoPlot: Bool = {
@@ -626,7 +635,7 @@ final class WorkspaceManager: ObservableObject {
             return
         }
 
-        let target: PlotSession = openInNewTab ? spawnNewTab(from: NSApp.keyWindow) : session(for: sessionID)
+        let target: PlotSession = openInNewTab ? spawnNewTab(from: sessions[sessionID]?.window) : session(for: sessionID)
         target.inspectedTarget = .variable(datasetPath: ds.filePath, variableName: variable.name)
 
         guard variable.isPlottable else {
@@ -734,7 +743,7 @@ final class WorkspaceManager: ObservableObject {
         baseConfig.title = nextTitle
 
         if openInNewTab {
-            let newSession = spawnNewTab(from: NSApp.keyWindow)
+            let newSession = spawnNewTab(from: source.window)
             newSession.datasetPath = source.datasetPath
             newSession.variableName = source.variableName
             newSession.config = baseConfig
@@ -855,7 +864,7 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func exportScript(for sessionID: UUID) {
+    func exportScript(for sessionID: UUID, editedScript: String? = nil) {
         let target = session(for: sessionID)
         guard let cfg = target.config else { return }
         let panel = NSSavePanel()
@@ -866,7 +875,12 @@ final class WorkspaceManager: ObservableObject {
 
         Task {
             do {
-                let script = try await rpc.generateScript(config: cfg, outputFilename: "\(cfg.exportName).png")
+                let script: String
+                if let editedScript {
+                    script = editedScript
+                } else {
+                    script = try await rpc.generateScript(config: cfg, outputFilename: "\(cfg.exportName).png")
+                }
                 try script.write(to: url, atomically: true, encoding: .utf8)
                 try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
                 target.statusText = "Saved script \(url.lastPathComponent)"

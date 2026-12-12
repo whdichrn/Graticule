@@ -72,11 +72,11 @@ enum DatasetOpenBehavior: String, CaseIterable, Identifiable, Sendable {
     var label: String {
         switch self {
         case .smart:
-            return "Smart (auto-plot a single plottable variable)"
+            return "Smart"
         case .inspectOnly:
-            return "Inspect only (show Info, plot on demand)"
+            return "Show Info"
         case .alwaysPlot:
-            return "Always auto-plot first variable"
+            return "Plot First Variable"
         }
     }
 }

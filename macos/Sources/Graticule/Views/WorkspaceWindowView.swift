@@ -20,6 +20,26 @@ struct WorkspaceWindowView: View {
         self.session = workspace.session(for: sessionID)
     }
 
+    static let tabbingIdentifier = "GraticuleWorkspace"
+
+    // A new SwiftUI scene is already on screen when its view gets the window.
+    // Construct secondary tabs offscreen so AppKit can group them first.
+    static func makeTab(for session: PlotSession, in workspace: WorkspaceManager, parent: NSWindow) -> NSWindow {
+        let host = NSHostingController(rootView: WorkspaceWindowView(sessionID: session.id, workspace: workspace))
+        if #available(macOS 14.0, *) { host.sceneBridgingOptions = .all }
+        let window = NSWindow(contentRect: parent.contentRect(forFrameRect: parent.frame),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.tabbingIdentifier = parent.tabbingIdentifier
+        window.tabbingMode = .preferred
+        window.title = "Graticule"
+        session.window = window
+        window.contentViewController = host
+        window.setFrame(parent.frame, display: false)
+        return window
+    }
+
     var body: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             DatasetSidebarView(workspace: workspace, session: session)
@@ -101,16 +121,7 @@ struct WorkspaceWindowView: View {
                 Button {
                     Task { await session.renderNow() }
                 } label: {
-                    if session.isRendering {
-                        Label {
-                            Text("Render")
-                        } icon: {
-                            ProgressView()
-                                .controlSize(.small)
-                        }
-                    } else {
-                        Label("Render", systemImage: "arrow.clockwise")
-                    }
+                    Label("Render", systemImage: "arrow.clockwise")
                 }
                 .disabled(session.config == nil)
                 .help("Re-render active plot (⌘R)")
@@ -141,7 +152,7 @@ struct WorkspaceWindowView: View {
                 .help("Toggle Inspector (⌥⌘I)")
             }
         }
-        .background(WindowTabBridge(session: session, workspace: workspace))
+        .background(WorkspaceWindowBridge(session: session))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -174,8 +185,10 @@ struct WorkspaceWindowView: View {
             handleCommandNotification(note)
         }
         .task {
-            workspace.openWindowHandler = { nextID in
-                openWindow(id: "workspace", value: nextID)
+            if workspace.openWindowHandler == nil {
+                workspace.openWindowHandler = { [openWindow] nextID in
+                    openWindow(id: "workspace", value: nextID)
+                }
             }
             await workspace.ensureBackendConfigured()
             workspace.flushPendingLaunchURLsIfReady()
@@ -263,90 +276,52 @@ struct WorkspaceWindowView: View {
     }
 }
 
-private struct WindowTabBridge: NSViewRepresentable {
+private struct WorkspaceWindowBridge: NSViewRepresentable {
     let session: PlotSession
-    let workspace: WorkspaceManager
 
-    final class Coordinator: NSObject {
-        weak var observedWindow: NSWindow?
-        let sessionID: UUID
-        var didConfigureToolbar = false
+    func makeNSView(context: Context) -> WindowObserver {
+        WindowObserver(session: session)
+    }
 
-        init(sessionID: UUID) {
-            self.sessionID = sessionID
+    func updateNSView(_ view: WindowObserver, context: Context) {}
+
+    final class WindowObserver: NSView {
+        private let session: PlotSession
+        private weak var observedWindow: NSWindow?
+
+        init(session: PlotSession) {
+            self.session = session
+            super.init(frame: .zero)
         }
 
-        @objc func windowDidBecomeKey(_ note: Notification) {
-            let sid = sessionID
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, observedWindow !== window else { return }
+            observedWindow = window
+            session.window = window
+            window.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+            window.tabbingMode = .preferred
+            window.toolbar?.displayMode = .iconAndLabel
+
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            center.addObserver(self, selector: #selector(becameKey), name: NSWindow.didBecomeKeyNotification, object: window)
+            center.addObserver(self, selector: #selector(willClose), name: NSWindow.willCloseNotification, object: window)
+        }
+
+        @objc private func becameKey() {
+            let id = session.id
             Task { @MainActor in
-                WorkspaceManager.shared.activeSessionID = sid
+                let workspace = WorkspaceManager.shared
+                if workspace.sessions[id] != nil { workspace.activeSessionID = id }
             }
         }
 
-        @objc func windowWillClose(_ note: Notification) {
-            let sid = sessionID
-            Task { @MainActor in
-                WorkspaceManager.shared.unregisterSession(id: sid)
-            }
-        }
-
-        deinit {
-            NotificationCenter.default.removeObserver(self)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(sessionID: session.id)
-    }
-
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async {
-            attachIfNeeded(view: view, coordinator: context.coordinator)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async {
-            attachIfNeeded(view: nsView, coordinator: context.coordinator)
-        }
-    }
-
-    @MainActor
-    private func attachIfNeeded(view: NSView, coordinator: Coordinator) {
-        guard let window = view.window else { return }
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = "GraticuleWorkspace"
-
-        if !coordinator.didConfigureToolbar, let toolbar = window.toolbar {
-            toolbar.displayMode = .iconAndLabel
-            coordinator.didConfigureToolbar = true
-        }
-
-        if coordinator.observedWindow !== window {
-            NotificationCenter.default.removeObserver(coordinator)
-            coordinator.observedWindow = window
-            NotificationCenter.default.addObserver(
-                coordinator,
-                selector: #selector(Coordinator.windowDidBecomeKey(_:)),
-                name: NSWindow.didBecomeKeyNotification,
-                object: window
-            )
-            NotificationCenter.default.addObserver(
-                coordinator,
-                selector: #selector(Coordinator.windowWillClose(_:)),
-                name: NSWindow.willCloseNotification,
-                object: window
-            )
-        }
-
-        if let parentID = session.parentWindowIDForTabbing {
-            session.parentWindowIDForTabbing = nil
-            if let parentWindow = NSApp.windows.first(where: { ObjectIdentifier($0) == parentID && $0 !== window && $0.isVisible }) {
-                parentWindow.addTabbedWindow(window, ordered: .above)
-                window.makeKeyAndOrderFront(nil)
-            }
+        @objc private func willClose() {
+            let id = session.id
+            Task { @MainActor in WorkspaceManager.shared.unregisterSession(id: id) }
         }
     }
 }

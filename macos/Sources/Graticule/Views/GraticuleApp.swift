@@ -215,7 +215,9 @@ struct GraticuleApp: App {
     }
 
     private func post(_ command: AppCommandKind) {
-        let target = focusedSessionID ?? WorkspaceManager.shared.activeSessionID ?? WorkspaceManager.shared.sessionOrder.first
+        let workspace = WorkspaceManager.shared
+        let keySession = NSApp.keyWindow.flatMap { key in workspace.sessions.values.first { $0.window === key } }
+        let target = keySession?.id ?? focusedSessionID ?? workspace.activeSessionID ?? workspace.sessionOrder.first
         guard let target else {
             if command == .openDataset {
                 WorkspaceManager.shared.openFileDialog(in: nil)
