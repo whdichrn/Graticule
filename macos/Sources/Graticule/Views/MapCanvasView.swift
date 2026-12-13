@@ -60,12 +60,29 @@ final class MapCanvasNSView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        clipsToBounds = true
+        configureLayers()
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        configureLayers()
+    }
+
+    private let paper = CALayer()
+    private let selection = CALayer()
+
+    override var wantsUpdateLayer: Bool { true }
+
+    private func configureLayers() {
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         clipsToBounds = true
+        paper.backgroundColor = NSColor.white.cgColor
+        paper.minificationFilter = .trilinear
+        paper.shadowOpacity = 0.14
+        paper.shadowRadius = 5
+        paper.shadowOffset = CGSize(width: 0, height: 2)
+        selection.borderWidth = 1.5
     }
 
     var onHoverCoordinate: (HoverPosition?) -> Void = { _ in }
@@ -98,9 +115,8 @@ final class MapCanvasNSView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let trackingArea {
-            removeTrackingArea(trackingArea)
-        }
+        // .inVisibleRect follows changes to the canvas automatically.
+        guard trackingArea == nil else { return }
         let area = NSTrackingArea(
             rect: bounds,
             options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
@@ -135,6 +151,7 @@ final class MapCanvasNSView: NSView {
 
     func updateImage(path: String?, geometry: CanvasGeometry, bbox: [Double]?) {
         guard path != loadedImagePath else { return }
+        isBoxSelecting = false
         let oldBox = mapBbox
         let keepView = hasInitializedFit && self.geometry == geometry
         self.geometry = geometry
@@ -208,48 +225,37 @@ final class MapCanvasNSView: NSView {
         needsDisplay = true
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-
-        NSColor.windowBackgroundColor.setFill()
-        context.fill(bounds)
-
-        if let cgImage, imageSize.width > 0, imageSize.height > 0 {
-            let dest = CGRect(
-                x: offset.x,
-                y: offset.y,
-                width: imageSize.width * scale,
-                height: imageSize.height * scale
-            )
-
-            // Subtle paper shadow around rendered map
-            context.saveGState()
-            context.setShadow(offset: CGSize(width: 0, height: -2), blur: 10, color: NSColor.black.withAlphaComponent(0.14).cgColor)
-            NSColor.white.setFill()
-            context.fill(dest)
-            context.restoreGState()
-
-            // Draw CGImage upright inside isFlipped == true view
-            context.saveGState()
-            context.interpolationQuality = .high
-            context.translateBy(x: dest.minX, y: dest.maxY)
-            context.scaleBy(x: 1.0, y: -1.0)
-            context.draw(cgImage, in: CGRect(x: 0, y: 0, width: dest.width, height: dest.height))
-            context.restoreGState()
+    // Keep one texture for the rendered map. Sidebar animations, zoom and
+    // selection only update layer geometry, never rasterize the PNG again.
+    override func updateLayer() {
+        guard let layer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if paper.superlayer !== layer {
+            layer.addSublayer(paper)
+            layer.addSublayer(selection)
         }
+        layer.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        layer.masksToBounds = true
+        paper.isHidden = cgImage == nil
+        if (paper.contents as AnyObject?) !== cgImage {
+            paper.contents = cgImage
+        }
+        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        if size != paper.bounds.size {
+            paper.bounds = CGRect(origin: .zero, size: size)
+            paper.shadowPath = CGPath(rect: paper.bounds, transform: nil)
+        }
+        paper.position = CGPoint(x: offset.x + size.width / 2, y: offset.y + size.height / 2)
 
-        if isBoxSelecting {
-            let selRect = currentSelectionRect()
-            if selRect.width >= 2, selRect.height >= 2 {
-                let accent = NSColor.controlAccentColor
-                context.saveGState()
-                accent.withAlphaComponent(0.18).setFill()
-                context.fill(selRect)
-                accent.withAlphaComponent(0.9).setStroke()
-                context.setLineWidth(1.5)
-                context.stroke(selRect)
-                context.restoreGState()
-            }
+        let rect = currentSelectionRect()
+        selection.isHidden = !isBoxSelecting || rect.width < 2 || rect.height < 2
+        if !selection.isHidden {
+            selection.frame = rect
+            let accent = NSColor.controlAccentColor
+            selection.backgroundColor = accent.withAlphaComponent(0.18).cgColor
+            selection.borderColor = accent.withAlphaComponent(0.9).cgColor
         }
     }
 

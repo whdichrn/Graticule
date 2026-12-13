@@ -12,9 +12,19 @@ enum AppCommandKind: Sendable {
     case back
     case forward
     case fullExtent
+    case toggleSidebar
+    case polar(PolarPreset, newTab: Bool)
     case toggleInspector
     case panMode
     case selectMode
+
+    func send(to sessionID: UUID) {
+        NotificationCenter.default.post(
+            name: .graticuleCommand,
+            object: nil,
+            userInfo: ["sessionID": sessionID, "command": self]
+        )
+    }
 }
 
 extension Notification.Name {
@@ -78,9 +88,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         WorkspaceManager.shared.handleIncomingURLs(fileURLs)
     }
 
+    private var toolbarMenuMonitor: Any?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSWindow.allowsAutomaticWindowTabbing = true
         NSApp.setActivationPolicy(.regular)
+        if #unavailable(macOS 15.0) {
+            toolbarMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
+                LegacyToolbarMenu.handle(event)
+            }
+        }
         showPendingWorkspace()
     }
 
@@ -108,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let toolbarMenuMonitor { NSEvent.removeMonitor(toolbarMenuMonitor) }
         WorkspaceManager.shared.rpc.terminateImmediately()
     }
 }
@@ -223,15 +241,11 @@ struct GraticuleApp: App {
         let keySession = NSApp.keyWindow.flatMap { key in workspace.sessions.values.first { $0.window === key } }
         let target = keySession?.id ?? focusedSessionID ?? workspace.activeSessionID ?? workspace.sessionOrder.first
         guard let target else {
-            if command == .openDataset {
+            if case .openDataset = command {
                 WorkspaceManager.shared.openFileDialog(in: nil)
             }
             return
         }
-        NotificationCenter.default.post(
-            name: .graticuleCommand,
-            object: nil,
-            userInfo: ["sessionID": target, "command": command]
-        )
+        command.send(to: target)
     }
 }

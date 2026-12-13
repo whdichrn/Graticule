@@ -36,6 +36,10 @@ struct WorkspaceWindowView: View {
         window.title = "Graticule"
         session.window = window
         window.contentViewController = host
+        if #unavailable(macOS 14.0) {
+            // Ventura's hosting controller cannot bridge a SwiftUI toolbar.
+            window.toolbar = LegacyWorkspaceToolbar(session: session)
+        }
         window.setFrame(parent.frame, display: false)
         return window
     }
@@ -52,8 +56,8 @@ struct WorkspaceWindowView: View {
         }
         .navigationTitle(windowTitle)
         .navigationSubtitle(windowSubtitle)
-        .toolbar {
-            ToolbarItemGroup(placement: .principal) {
+        .toolbar(id: "Graticule.Workspace") {
+            ToolbarItem(id: "mode", placement: .principal) {
                 Picker("Mode", selection: $session.interactionMode) {
                     Image(systemName: "hand.raised")
                         .tag(InteractionMode.pan)
@@ -64,32 +68,22 @@ struct WorkspaceWindowView: View {
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 78)
+            }
 
+            ToolbarItem(id: "polar", placement: .principal) {
                 Menu {
                     Section("Arctic (North Pole)") {
-                        Button("Arctic Ocean (60°N–90°N)") {
-                            spawnPolar(w: 0, e: 360, s: 60, n: 90, proj: "S0/90/15c", label: "Arctic 60N–90N", newTab: false)
-                        }
-                        Button("High Arctic (75°N–90°N)") {
-                            spawnPolar(w: 0, e: 360, s: 75, n: 90, proj: "S0/90/15c", label: "High Arctic 75N–90N", newTab: false)
-                        }
+                        polarButton(.arctic)
+                        polarButton(.highArctic)
                     }
                     Section("Antarctic (South Pole)") {
-                        Button("Antarctic Ocean (60°S–90°S)") {
-                            spawnPolar(w: 0, e: 360, s: -90, n: -60, proj: "S0/-90/15c", label: "Antarctic 60S–90S", newTab: false)
-                        }
-                        Button("High Antarctic (75°S–90°S)") {
-                            spawnPolar(w: 0, e: 360, s: -90, n: -75, proj: "S0/-90/15c", label: "High Antarctic 75S–90S", newTab: false)
-                        }
+                        polarButton(.antarctic)
+                        polarButton(.highAntarctic)
                     }
                     Divider()
                     Menu("Open in New Tab") {
-                        Button("Arctic Ocean (60°N–90°N)") {
-                            spawnPolar(w: 0, e: 360, s: 60, n: 90, proj: "S0/90/15c", label: "Arctic 60N–90N", newTab: true)
-                        }
-                        Button("Antarctic Ocean (60°S–90°S)") {
-                            spawnPolar(w: 0, e: 360, s: -90, n: -60, proj: "S0/-90/15c", label: "Antarctic 60S–90S", newTab: true)
-                        }
+                        polarButton(.arctic, newTab: true)
+                        polarButton(.antarctic, newTab: true)
                     }
                 } label: {
                     Label {
@@ -101,7 +95,9 @@ struct WorkspaceWindowView: View {
                 }
                 .disabled(session.config == nil)
                 .help("Polar stereographic presets")
+            }
 
+            ToolbarItem(id: "fit", placement: .principal) {
                 Button {
                     session.fitRequestToken += 1
                 } label: {
@@ -109,7 +105,9 @@ struct WorkspaceWindowView: View {
                 }
                 .disabled(session.currentRender == nil)
                 .help("Fit map to window (⌘0)")
+            }
 
+            ToolbarItem(id: "actualSize", placement: .principal) {
                 Button {
                     session.actualSizeRequestToken += 1
                 } label: {
@@ -117,7 +115,9 @@ struct WorkspaceWindowView: View {
                 }
                 .disabled(session.currentRender == nil)
                 .help("Actual size 100% (⌘1)")
+            }
 
+            ToolbarItem(id: "render", placement: .principal) {
                 Button {
                     Task { await session.renderNow() }
                 } label: {
@@ -127,7 +127,7 @@ struct WorkspaceWindowView: View {
                 .help("Re-render active plot (⌘R)")
             }
 
-            ToolbarItemGroup(placement: .primaryAction) {
+            ToolbarItem(id: "script", placement: .primaryAction) {
                 Button {
                     showScriptSheet = true
                 } label: {
@@ -135,7 +135,9 @@ struct WorkspaceWindowView: View {
                 }
                 .disabled(session.config == nil)
                 .help("Inspect or edit GMT script (⌘E)")
+            }
 
+            ToolbarItem(id: "export", placement: .primaryAction) {
                 Button {
                     workspace.exportImage(for: session.id)
                 } label: {
@@ -143,7 +145,9 @@ struct WorkspaceWindowView: View {
                 }
                 .disabled(session.config == nil)
                 .help("Export publication image (⇧⌘E)")
+            }
 
+            ToolbarItem(id: "inspector", placement: .primaryAction) {
                 Button {
                     showInspector.toggle()
                 } label: {
@@ -152,7 +156,7 @@ struct WorkspaceWindowView: View {
                 .help("Toggle Inspector (⌥⌘I)")
             }
         }
-        .background(WorkspaceWindowBridge(session: session))
+        .background(WorkspaceWindowBridge(session: session, title: windowTitle, subtitle: windowSubtitle))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -213,16 +217,8 @@ struct WorkspaceWindowView: View {
         return ""
     }
 
-    private func spawnPolar(w: Double, e: Double, s: Double, n: Double, proj: String, label: String, newTab: Bool) {
-        Task {
-            await workspace.applySubregion(
-                inSession: session.id,
-                region: [w, e, s, n],
-                label: label,
-                explicitProjection: proj,
-                openInNewTab: newTab || workspace.environment.boxSelectOpensNewTab
-            )
-        }
+    private func polarButton(_ preset: PolarPreset, newTab: Bool = false) -> some View {
+        Button(preset.rawValue) { handle(.polar(preset, newTab: newTab)) }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -245,6 +241,10 @@ struct WorkspaceWindowView: View {
               let cmd = note.userInfo?["command"] as? AppCommandKind else {
             return
         }
+        handle(cmd)
+    }
+
+    private func handle(_ cmd: AppCommandKind) {
         switch cmd {
         case .openDataset:
             workspace.openFileDialog(in: sessionID)
@@ -266,6 +266,16 @@ struct WorkspaceWindowView: View {
             Task { await session.navigateForward() }
         case .fullExtent:
             Task { await session.resetRegionToFullExtent() }
+        case .toggleSidebar:
+            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
+        case let .polar(preset, newTab):
+            Task {
+                await workspace.applySubregion(
+                    inSession: sessionID, region: preset.region, label: preset.label,
+                    explicitProjection: preset.projection,
+                    openInNewTab: newTab || workspace.environment.boxSelectOpensNewTab
+                )
+            }
         case .toggleInspector:
             showInspector.toggle()
         case .panMode:
@@ -276,8 +286,7 @@ struct WorkspaceWindowView: View {
     }
 }
 
-// SwiftUI scenes and AppKit-hosted tabs can have anonymous toolbars.
-// Share only the display mode, leaving item layout to the system.
+// Share the display mode between SwiftUI windows and AppKit-hosted tabs.
 @MainActor
 final class WorkspaceToolbarPreference {
     private let defaults: UserDefaults
@@ -291,6 +300,9 @@ final class WorkspaceToolbarPreference {
 
     func attach(to toolbar: NSToolbar) {
         observation = nil
+        if #available(macOS 15.0, *) {
+            toolbar.allowsDisplayModeCustomization = true
+        }
         restore(on: toolbar)
         observation = toolbar.observe(\.displayMode) { [weak self] toolbar, _ in
             MainActor.assumeIsolated {
@@ -312,13 +324,20 @@ final class WorkspaceToolbarPreference {
 }
 
 private struct WorkspaceWindowBridge: NSViewRepresentable {
-    let session: PlotSession
+    @ObservedObject var session: PlotSession
+    let title: String
+    let subtitle: String
 
     func makeNSView(context: Context) -> WindowObserver {
         WindowObserver(session: session)
     }
 
-    func updateNSView(_ view: WindowObserver, context: Context) {}
+    func updateNSView(_ view: WindowObserver, context: Context) {
+        guard let window = view.window, let toolbar = window.toolbar as? LegacyWorkspaceToolbar else { return }
+        if window.title != title { window.title = title }
+        if window.subtitle != subtitle { window.subtitle = subtitle }
+        toolbar.updateItems()
+    }
 
     final class WindowObserver: NSView {
         private let session: PlotSession
@@ -369,7 +388,7 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
 }
 
 @MainActor
-private enum PolarGraticuleIcon {
+enum PolarGraticuleIcon {
     static let toolbarImage: NSImage = {
         let size = NSSize(width: 16, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in

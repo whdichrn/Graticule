@@ -300,6 +300,56 @@ final class GraticuleTests: XCTestCase {
         await workspace.rpc.shutdown()
     }
 
+    @MainActor
+    func testCanvasReusesImageDuringResizeAndBoxSelection() throws {
+        _ = NSApplication.shared
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 100,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+
+        let rect = CGRect(x: 0, y: 0, width: 232, height: 232)
+        let window = NSWindow(contentRect: rect, styleMask: [.titled], backing: .buffered, defer: false)
+        let canvas = MapCanvasNSView(frame: rect)
+        window.contentView?.addSubview(canvas)
+        let geometry = CanvasGeometry(PlotConfig())
+        canvas.updateImage(path: url.path, geometry: geometry, bbox: [0, 0, 100, 100])
+        canvas.updateLayer()
+        let paper = try XCTUnwrap(canvas.layer?.sublayers?.first { $0.contents != nil })
+        let image = try XCTUnwrap(paper.contents as AnyObject?)
+        for width in [132, 182, 232] {
+            canvas.setFrameSize(CGSize(width: width, height: 232))
+            canvas.updateLayer()
+            XCTAssertTrue((paper.contents as AnyObject?) === image)
+            XCTAssertEqual(paper.frame.width, CGFloat(width - 32), accuracy: 0.01)
+        }
+
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: canvas.convert(NSPoint(x: x, y: y), to: nil),
+                modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        var box: [Double] = []
+        canvas.onBoxSelected = { x0, y0, x1, y1, _ in box = [x0, y0, x1, y1] }
+        canvas.setInteractionMode(.select)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, 66, 66))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, 166, 116))
+        canvas.updateLayer()
+        let overlay = try XCTUnwrap(canvas.layer?.sublayers?.first { $0.borderWidth > 0 })
+        XCTAssertFalse(overlay.isHidden)
+        XCTAssertEqual(overlay.frame, CGRect(x: 66, y: 66, width: 100, height: 50))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, 166, 116))
+        canvas.updateLayer()
+        XCTAssertTrue(overlay.isHidden)
+        XCTAssertEqual(box, [0.25, 0.5, 0.75, 0.75])
+        XCTAssertTrue((paper.contents as AnyObject?) === image)
+        canvas.updateImage(path: nil, geometry: geometry, bbox: nil)
+        canvas.updateLayer()
+        XCTAssertNil(paper.contents)
+    }
+
     func testProjectionCenterMeridianAndCartesianLabels() {
         XCTAssertTrue(ProjectionCenterHelper.supportsCentralMeridian("R0/16c"))
         XCTAssertTrue(ProjectionCenterHelper.supportsCentralMeridian("Q16c"))
@@ -469,7 +519,10 @@ final class GraticuleTests: XCTestCase {
         let b = WorkspaceToolbarPreference(defaults: defaults)
         a.attach(to: first)
         XCTAssertEqual(first.displayMode, .iconAndLabel)
-        first.displayMode = .iconOnly
+        let menu = LegacyToolbarMenu(toolbar: first)
+        XCTAssertEqual(menu.menu.items.first?.state, .on)
+        menu.menu.performActionForItem(at: 1)
+        XCTAssertEqual(first.displayMode, .iconOnly)
         b.attach(to: second)
         XCTAssertEqual(second.displayMode, .iconOnly)
 
@@ -486,6 +539,37 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testLegacyToolbarTracksSessionAndExcludesWindowControls() throws {
+        _ = NSApplication.shared
+        let session = PlotSession()
+        let toolbar = LegacyWorkspaceToolbar(session: session)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.toolbar = toolbar
+        let close = try XCTUnwrap(window.standardWindowButton(.closeButton))
+        let button = close.convert(close.bounds, to: nil)
+        XCTAssertFalse(LegacyToolbarMenu.isToolbarPoint(.init(x: button.midX, y: button.midY), in: window))
+        XCTAssertFalse(LegacyToolbarMenu.isToolbarPoint(.init(x: 500, y: 350), in: window))
+        XCTAssertTrue(LegacyToolbarMenu.isToolbarPoint(.init(x: 500, y: button.midY), in: window))
+        let mode = try XCTUnwrap(toolbar.items.compactMap { $0 as? NSToolbarItemGroup }.first)
+        let fit = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Fit" })
+        let render = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Render" })
+        XCTAssertFalse(render.isEnabled)
+        XCTAssertFalse(fit.isEnabled)
+        let config = PlotConfig(variableName: "value")
+        session.config = config
+        session.interactionMode = .select
+        toolbar.updateItems()
+        XCTAssertEqual(mode.selectedIndex, 1)
+        XCTAssertTrue(render.isEnabled)
+        XCTAssertFalse(fit.isEnabled)
+        session.currentRender = RenderResult(imagePath: "preview.png", resolvedConfig: config, mapBbox: nil,
+                                             dimsCm: nil, hoverGridSize: 0, hoverB64: nil, elapsedSec: 0)
+        toolbar.updateItems()
+        XCTAssertTrue(fit.isEnabled)
+    }
+
+    @MainActor
     func testWorkspaceTabIsPreparedOffscreen() {
         _ = NSApplication.shared
         let workspace = WorkspaceManager.shared
@@ -496,6 +580,9 @@ final class GraticuleTests: XCTestCase {
         parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
         let child = WorkspaceWindowView.makeTab(for: session, in: workspace, parent: parent)
         XCTAssertFalse(child.isVisible)
+        if #unavailable(macOS 14.0) {
+            XCTAssertTrue(child.toolbar is LegacyWorkspaceToolbar)
+        }
         XCTAssertTrue(session.window === child)
         XCTAssertEqual(child.tabbingIdentifier, parent.tabbingIdentifier)
         XCTAssertEqual(child.tabbingMode, .preferred)

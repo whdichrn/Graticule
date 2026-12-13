@@ -47,7 +47,9 @@ struct PlotCanvasContainerView: View {
                             session.readout.position = coord
                         },
                         onZoomChanged: { scale in
-                            session.readout.zoomScale = scale
+                            if session.readout.zoomScale != scale {
+                                session.readout.zoomScale = scale
+                            }
                         },
                         onBoxSelected: { u0, v0, u1, v1, forceNewTab in
                             Task {
