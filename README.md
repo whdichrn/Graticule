@@ -4,15 +4,16 @@ Native macOS SwiftUI and Python/GMT 6 viewer and publication-grade cartographic 
 
 ## Highlights
 
-- **Native macOS App (`macos/`)**: SwiftUI interface with Liquid Glass styling (including layered `Graticule.icon` app icon) on macOS 26/27, compatible down to macOS 13.0+, multi-tab windows, live Inspector controls, interactive pan/zoom canvas, coordinate hover readout, Path Bar subregion history, and Quick Look-style dataset overview cards.
+- **Native macOS App (`macos/`)**: SwiftUI interface with Liquid Glass styling (including layered `Graticule.icon` app icon) on macOS 26/27, live Inspector controls, interactive pan/zoom canvas, coordinate hover readout, Path Bar subregion history, and Quick Look-style dataset overview cards.
+- **Workspaces** open in separate windows on macOS 13 Ventura. On macOS 14 and later, use ⌘T for a new tab. On all supported systems, use ⌘N for an independent window.
 - **Format Support**: NetCDF (`.nc`, `.nc4`, `.cdf`), GMT grids (`.grd`), HDF5 (`.h5`, `.hdf`), and NumPy archives (`.npz` with automatic cached NetCDF conversion).
 - **Along-track NetCDF**: Plot numeric 1D observations as colored points when longitude and latitude share their dimension, for example `lon(time)`, `lat(time)`, and `value(time)`. Missing samples leave gaps. The sidebar separates NetCDF groups by path. Each track uses the coordinates from its own group and observation dimension. Choose `haxby` in the palette menu or pass `-C haxby` on the CLI.
-- **Drag and Drop**: Drop files onto an existing plot to add them to the sidebar. Double-click a variable to replace the plot or Command-double-click to open it in a new tab.
+- **Drag and Drop**: Drop files onto an existing plot to add them to the sidebar. Double-click a variable to replace the plot or Command-double-click to open it in a new workspace.
 - **Sidebar selection** supports Command-click for individual rows and Shift-click for a range. With the sidebar focused, press `⌘⌫` to close the selected datasets. Selecting multiple rows from one file closes that file once. Files remain on disk.
 - **Canvas readout** shows coordinates as you move. Pause briefly to read the nearest source cell or a nearby track observation. Coordinates are interpolated from the projection grid. Values come from the original slice before map masking, so they can differ from a resampled preview.
-- **Plot comparison** keeps the map in place when changing style or time slice. Choose Auto, Symmetric or Manual for the color range. Switching files in one tab carries the style across compatible variables with matching names and explicit units.
+- **Plot comparison** keeps the map in place when changing style or time slice. Choose Auto, Symmetric or Manual for the color range. Switching files in one workspace carries the style across compatible variables with matching names and explicit units.
 - **Large-Grid Performance**: Fast previews sample large NetCDF grids and fit the canvas at its display scale. **Export Image** renders separately at 300 DPI or higher. Above 25 million cells in the selected region, the backend samples the source to an output-sized grid (up to 6000 × 3000) to bound memory. Automatic color limits can differ between preview and export. Use a manual range for identical limits.
-- **Interactive Subregion & Polar Presets**: Box-select geographic subregions (drill down in-tab with the Path Bar or open in a new native tab with `⌥`-drag) and jump to Arctic/Antarctic stereographic presets.
+- **Interactive Subregion & Polar Presets**: Box-select geographic subregions (drill down with the Path Bar or open a separate workspace with `⌥`-drag) and jump to Arctic/Antarctic stereographic presets.
 - **Reproducible GMT 6 Modern Mode Workflow**: Inspect, edit, synchronize, or export standalone `gmt` bash scripts at any time.
 - **Optional GMT-China CN-Border Support**: Disabled by default; can be enabled in **Settings (`⌘,`) → General → Show GMT-China border options** with native `URLSession` download or offline ZIP import.
 - **Headless CLI**: Batch render maps, inspect variables, and generate standalone GMT scripts directly from the terminal.

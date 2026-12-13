@@ -3,8 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct WorkspaceWindowView: View {
-    @Environment(\.openWindow) private var openWindow
-
     let sessionID: UUID
     @ObservedObject var workspace: WorkspaceManager
     @ObservedObject var session: PlotSession
@@ -24,9 +22,10 @@ struct WorkspaceWindowView: View {
 
     // A new SwiftUI scene is already on screen when its view gets the window.
     // Construct secondary tabs offscreen so AppKit can group them first.
+    @available(macOS 14.0, *)
     static func makeTab(for session: PlotSession, in workspace: WorkspaceManager, parent: NSWindow) -> NSWindow {
         let host = NSHostingController(rootView: WorkspaceWindowView(sessionID: session.id, workspace: workspace))
-        if #available(macOS 14.0, *) { host.sceneBridgingOptions = .all }
+        host.sceneBridgingOptions = .all
         let window = NSWindow(contentRect: parent.contentRect(forFrameRect: parent.frame),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: true)
@@ -36,10 +35,6 @@ struct WorkspaceWindowView: View {
         window.title = "Graticule"
         session.window = window
         window.contentViewController = host
-        if #unavailable(macOS 14.0) {
-            // Ventura's hosting controller cannot bridge a SwiftUI toolbar.
-            window.toolbar = LegacyWorkspaceToolbar(session: session)
-        }
         window.setFrame(parent.frame, display: false)
         return window
     }
@@ -64,7 +59,7 @@ struct WorkspaceWindowView: View {
                         .help("Pan Mode (drag to move, Shift-drag to box-select)")
                     Image(systemName: "rectangle.dashed")
                         .tag(InteractionMode.select)
-                        .help("Select Mode (drag a box to drill down; hold Option for new tab)")
+                        .help("Select a region. Hold Option to open it in a new \(WorkspaceDestination.preferred.noun).")
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 78)
@@ -81,9 +76,9 @@ struct WorkspaceWindowView: View {
                         polarButton(.highAntarctic)
                     }
                     Divider()
-                    Menu("Open in New Tab") {
-                        polarButton(.arctic, newTab: true)
-                        polarButton(.antarctic, newTab: true)
+                    Menu(WorkspaceDestination.preferred.openTitle) {
+                        polarButton(.arctic, newWorkspace: true)
+                        polarButton(.antarctic, newWorkspace: true)
                     }
                 } label: {
                     Label {
@@ -156,7 +151,7 @@ struct WorkspaceWindowView: View {
                 .help("Toggle Inspector (⌥⌘I)")
             }
         }
-        .background(WorkspaceWindowBridge(session: session, title: windowTitle, subtitle: windowSubtitle))
+        .background(WorkspaceWindowBridge(session: session))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -189,11 +184,6 @@ struct WorkspaceWindowView: View {
             handleCommandNotification(note)
         }
         .task {
-            if workspace.openWindowHandler == nil {
-                workspace.openWindowHandler = { [openWindow] nextID in
-                    openWindow(id: "workspace", value: nextID)
-                }
-            }
             await workspace.ensureBackendConfigured()
             workspace.flushPendingLaunchURLsIfReady()
         }
@@ -217,8 +207,16 @@ struct WorkspaceWindowView: View {
         return ""
     }
 
-    private func polarButton(_ preset: PolarPreset, newTab: Bool = false) -> some View {
-        Button(preset.rawValue) { handle(.polar(preset, newTab: newTab)) }
+    private func polarButton(_ preset: PolarPreset, newWorkspace: Bool = false) -> some View {
+        Button(preset.rawValue) {
+            Task {
+                await workspace.applySubregion(
+                    inSession: sessionID, region: preset.region, label: preset.label,
+                    explicitProjection: preset.projection,
+                    openInNewWorkspace: newWorkspace || workspace.environment.boxSelectOpensNewWorkspace
+                )
+            }
+        }
     }
 
     private func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -241,10 +239,6 @@ struct WorkspaceWindowView: View {
               let cmd = note.userInfo?["command"] as? AppCommandKind else {
             return
         }
-        handle(cmd)
-    }
-
-    private func handle(_ cmd: AppCommandKind) {
         switch cmd {
         case .openDataset:
             workspace.openFileDialog(in: sessionID)
@@ -266,16 +260,6 @@ struct WorkspaceWindowView: View {
             Task { await session.navigateForward() }
         case .fullExtent:
             Task { await session.resetRegionToFullExtent() }
-        case .toggleSidebar:
-            columnVisibility = columnVisibility == .detailOnly ? .all : .detailOnly
-        case let .polar(preset, newTab):
-            Task {
-                await workspace.applySubregion(
-                    inSession: sessionID, region: preset.region, label: preset.label,
-                    explicitProjection: preset.projection,
-                    openInNewTab: newTab || workspace.environment.boxSelectOpensNewTab
-                )
-            }
         case .toggleInspector:
             showInspector.toggle()
         case .panMode:
@@ -324,20 +308,13 @@ final class WorkspaceToolbarPreference {
 }
 
 private struct WorkspaceWindowBridge: NSViewRepresentable {
-    @ObservedObject var session: PlotSession
-    let title: String
-    let subtitle: String
+    let session: PlotSession
 
     func makeNSView(context: Context) -> WindowObserver {
         WindowObserver(session: session)
     }
 
-    func updateNSView(_ view: WindowObserver, context: Context) {
-        guard let window = view.window, let toolbar = window.toolbar as? LegacyWorkspaceToolbar else { return }
-        if window.title != title { window.title = title }
-        if window.subtitle != subtitle { window.subtitle = subtitle }
-        toolbar.updateItems()
-    }
+    func updateNSView(_ view: WindowObserver, context: Context) {}
 
     final class WindowObserver: NSView {
         private let session: PlotSession
@@ -358,7 +335,7 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
             observedWindow = window
             session.window = window
             window.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
-            window.tabbingMode = .preferred
+            window.tabbingMode = WorkspaceDestination.preferred == .tab ? .preferred : .disallowed
             toolbarObservation = window.observe(\.toolbar, options: [.initial]) { [weak self] window, _ in
                 MainActor.assumeIsolated {
                     if let toolbar = window.toolbar { self?.toolbarPreference.attach(to: toolbar) }
@@ -387,8 +364,35 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
     }
 }
 
+private enum PolarPreset: String, Sendable {
+    case arctic = "Arctic Ocean (60°N–90°N)"
+    case highArctic = "High Arctic (75°N–90°N)"
+    case antarctic = "Antarctic Ocean (60°S–90°S)"
+    case highAntarctic = "High Antarctic (75°S–90°S)"
+
+    var region: [Double] {
+        switch self {
+        case .arctic: [0, 360, 60, 90]
+        case .highArctic: [0, 360, 75, 90]
+        case .antarctic: [0, 360, -90, -60]
+        case .highAntarctic: [0, 360, -90, -75]
+        }
+    }
+
+    var projection: String { region[2] < 0 ? "S0/-90/15c" : "S0/90/15c" }
+
+    var label: String {
+        switch self {
+        case .arctic: "Arctic 60N–90N"
+        case .highArctic: "High Arctic 75N–90N"
+        case .antarctic: "Antarctic 60S–90S"
+        case .highAntarctic: "High Antarctic 75S–90S"
+        }
+    }
+}
+
 @MainActor
-enum PolarGraticuleIcon {
+private enum PolarGraticuleIcon {
     static let toolbarImage: NSImage = {
         let size = NSSize(width: 16, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in

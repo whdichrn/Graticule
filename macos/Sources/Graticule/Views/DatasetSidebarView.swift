@@ -673,17 +673,17 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             guard let outlineView else { return }
             let row = outlineView.clickedRow >= 0 ? outlineView.clickedRow : outlineView.selectedRow
             guard row >= 0, let node = outlineView.item(atRow: row) as? OutlineNode else { return }
-            activateNode(node, openInNewTab: NSEvent.modifierFlags.contains(.command), toggleExpandOnContainers: true)
+            activateNode(node, openInNewWorkspace: NSEvent.modifierFlags.contains(.command), toggleExpandOnContainers: true)
         }
 
         func handleReturnKey() {
             guard let outlineView else { return }
             let row = outlineView.selectedRow
             guard row >= 0, let node = outlineView.item(atRow: row) as? OutlineNode else { return }
-            activateNode(node, openInNewTab: NSEvent.modifierFlags.contains(.command), toggleExpandOnContainers: false)
+            activateNode(node, openInNewWorkspace: NSEvent.modifierFlags.contains(.command), toggleExpandOnContainers: false)
         }
 
-        private func activateNode(_ node: OutlineNode, openInNewTab: Bool, toggleExpandOnContainers: Bool) {
+        private func activateNode(_ node: OutlineNode, openInNewWorkspace: Bool, toggleExpandOnContainers: Bool) {
             guard let outlineView else { return }
             switch node.kind {
             case .variable(let dataset, let variable):
@@ -693,7 +693,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                             datasetPath: dataset.filePath,
                             varName: variable.name,
                             inSession: session.id,
-                            openInNewTab: openInNewTab
+                            openInNewWorkspace: openInNewWorkspace
                         )
                     }
                 } else {
@@ -754,15 +754,15 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             case .variable(let dataset, let variable):
                 let ctx = VariableMenuContext(datasetPath: dataset.filePath, variableName: variable.name)
                 if variable.isPlottable {
-                    let plotItem = NSMenuItem(title: "Plot in Active Tab", action: #selector(menuPlotActiveTab(_:)), keyEquivalent: "")
+                    let plotItem = NSMenuItem(title: WorkspaceDestination.preferred == .tab ? "Plot in Active Tab" : "Plot in Active Window", action: #selector(menuPlotHere(_:)), keyEquivalent: "")
                     plotItem.target = self
                     plotItem.representedObject = ctx
                     menu.addItem(plotItem)
 
-                    let newTabItem = NSMenuItem(title: "Open in New Tab", action: #selector(menuPlotNewTab(_:)), keyEquivalent: "")
-                    newTabItem.target = self
-                    newTabItem.representedObject = ctx
-                    menu.addItem(newTabItem)
+                    let newWorkspaceItem = NSMenuItem(title: WorkspaceDestination.preferred.openTitle, action: #selector(menuPlotNewWorkspace(_:)), keyEquivalent: "")
+                    newWorkspaceItem.target = self
+                    newWorkspaceItem.representedObject = ctx
+                    menu.addItem(newWorkspaceItem)
 
                     menu.addItem(.separator())
                 }
@@ -797,17 +797,17 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
             workspace.inspectVariable(datasetPath: ctx.datasetPath, varName: ctx.variableName, inSession: session.id, switchToInfoTab: true)
         }
 
-        @objc private func menuPlotActiveTab(_ sender: NSMenuItem) {
+        @objc private func menuPlotHere(_ sender: NSMenuItem) {
             guard let ctx = sender.representedObject as? VariableMenuContext else { return }
             Task {
-                await workspace.selectVariable(datasetPath: ctx.datasetPath, varName: ctx.variableName, inSession: session.id, openInNewTab: false)
+                await workspace.selectVariable(datasetPath: ctx.datasetPath, varName: ctx.variableName, inSession: session.id, openInNewWorkspace: false)
             }
         }
 
-        @objc private func menuPlotNewTab(_ sender: NSMenuItem) {
+        @objc private func menuPlotNewWorkspace(_ sender: NSMenuItem) {
             guard let ctx = sender.representedObject as? VariableMenuContext else { return }
             Task {
-                await workspace.selectVariable(datasetPath: ctx.datasetPath, varName: ctx.variableName, inSession: session.id, openInNewTab: true)
+                await workspace.selectVariable(datasetPath: ctx.datasetPath, varName: ctx.variableName, inSession: session.id, openInNewWorkspace: true)
             }
         }
 

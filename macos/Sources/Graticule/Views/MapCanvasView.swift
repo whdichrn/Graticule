@@ -32,7 +32,7 @@ struct MapCanvasView: NSViewRepresentable {
     let actualSizeRequestToken: Int
     let onHoverCoordinate: @MainActor (HoverPosition?) -> Void
     let onZoomChanged: @MainActor (Double) -> Void
-    let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewTab: Bool) -> Void
+    let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewWorkspace: Bool) -> Void
 
     func makeNSView(context: Context) -> MapCanvasNSView {
         let view = MapCanvasNSView()
@@ -107,7 +107,7 @@ final class MapCanvasNSView: NSView {
     private var isBoxSelecting = false
     private var boxStartPoint: CGPoint = .zero
     private var boxCurrentPoint: CGPoint = .zero
-    private var boxSelectionForceNewTab = false
+    private var boxSelectionForceNewWorkspace = false
 
     private var lastFitToken: Int = 0
     private var lastActualToken: Int = 0
@@ -324,7 +324,7 @@ final class MapCanvasNSView: NSView {
             isBoxSelecting = true
             boxStartPoint = pt
             boxCurrentPoint = pt
-            boxSelectionForceNewTab = isOption
+            boxSelectionForceNewWorkspace = isOption
             needsDisplay = true
             return
         }
@@ -383,7 +383,7 @@ final class MapCanvasNSView: NSView {
                 let v1 = 1.0 - (cy1 - top) / frameH
                 let v0 = 1.0 - (cy2 - top) / frameH
                 if u1 > u0, v1 > v0 {
-                    onBoxSelected(u0, v0, u1, v1, boxSelectionForceNewTab)
+                    onBoxSelected(u0, v0, u1, v1, boxSelectionForceNewWorkspace)
                 }
             }
             return

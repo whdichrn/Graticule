@@ -184,7 +184,7 @@ struct DatasetInfoView: View {
                         Button("Plot") { plot(variable, dataset: dataset) }
                             .buttonStyle(.borderedProminent)
                     }
-                    Button("New Tab") { plot(variable, dataset: dataset, newTab: true) }
+                    Button(WorkspaceDestination.preferred.newTitle) { plot(variable, dataset: dataset, newWorkspace: true) }
                 }
             } else if !variable.unsupportedReason.isEmpty {
                 text(variable.unsupportedReason).foregroundStyle(.orange)
@@ -228,10 +228,10 @@ struct DatasetInfoView: View {
         fileLink(dataset)
     }
 
-    private func plot(_ variable: VarMeta, dataset: DatasetMeta, newTab: Bool = false) {
+    private func plot(_ variable: VarMeta, dataset: DatasetMeta, newWorkspace: Bool = false) {
         Task {
             await workspace.selectVariable(datasetPath: dataset.filePath, varName: variable.name,
-                                           inSession: session.id, openInNewTab: newTab)
+                                           inSession: session.id, openInNewWorkspace: newWorkspace)
         }
     }
 

@@ -12,8 +12,6 @@ enum AppCommandKind: Sendable {
     case back
     case forward
     case fullExtent
-    case toggleSidebar
-    case polar(PolarPreset, newTab: Bool)
     case toggleInspector
     case panMode
     case selectMode
@@ -45,6 +43,8 @@ extension FocusedValues {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Group only explicitly requested tabs. Command-N always opens a separate window.
+        NSWindow.allowsAutomaticWindowTabbing = false
         let args = Array(CommandLine.arguments.dropFirst())
 
         if args.contains("--self-check") {
@@ -91,7 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var toolbarMenuMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSWindow.allowsAutomaticWindowTabbing = true
         NSApp.setActivationPolicy(.regular)
         if #unavailable(macOS 15.0) {
             toolbarMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: [.rightMouseDown, .leftMouseDown]) { event in
@@ -100,8 +99,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         showPendingWorkspace()
     }
-
-    var openWorkspace: OpenWindowAction?
 
     func application(_ application: NSApplication, open urls: [URL]) {
         WorkspaceManager.shared.handleIncomingURLs(urls)
@@ -112,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async {
             let workspace = WorkspaceManager.shared
             guard !workspace.pendingLaunchURLs.isEmpty, workspace.sessionOrder.isEmpty else { return }
-            self.openWorkspace?(id: "workspace", value: workspace.createOrClaimInitialSessionID())
+            workspace.openWindowHandler?(workspace.createOrClaimInitialSessionID())
         }
     }
 
@@ -139,7 +136,9 @@ struct GraticuleApp: App {
     var body: some Scene {
         // Finder can suppress the default window. Install the app-level action
         // before the first workspace view (and its task) exists.
-        let _ = appDelegate.openWorkspace = openWindow
+        let _ = WorkspaceManager.shared.openWindowHandler = { [openWindow] id in
+            openWindow(id: "workspace", value: id)
+        }
         WindowGroup(id: "workspace", for: UUID.self) { $sessionID in
             WorkspaceWindowView(sessionID: sessionID)
         } defaultValue: {
@@ -158,10 +157,17 @@ struct GraticuleApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
-                Button("New Tab") {
-                    _ = WorkspaceManager.shared.spawnNewTab(from: NSApp.keyWindow)
+                Button("New Window") {
+                    WorkspaceManager.shared.openWorkspace(.window)
                 }
-                .keyboardShortcut("t", modifiers: .command)
+                .keyboardShortcut("n", modifiers: .command)
+
+                if WorkspaceDestination.preferred == .tab {
+                    Button("New Tab") {
+                        WorkspaceManager.shared.openWorkspace(from: NSApp.keyWindow)
+                    }
+                    .keyboardShortcut("t", modifiers: .command)
+                }
 
                 Divider()
 

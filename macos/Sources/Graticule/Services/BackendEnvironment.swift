@@ -89,7 +89,7 @@ final class BackendEnvironment: ObservableObject {
         static let sourceRoot = "Graticule.sourceRoot"
         static let cnBorderDir = "Graticule.cnBorderDir"
         static let enableCNBorders = "Graticule.enableCNBorders"
-        static let boxSelectOpensNewTab = "Graticule.boxSelectOpensNewTab"
+        static let boxSelectOpensNewWorkspace = "Graticule.boxSelectOpensNewTab"
         static let datasetOpenBehavior = "Graticule.datasetOpenBehavior"
         static let defaultPreviewLOD = "Graticule.defaultPreviewLOD"
         static let defaultPreviewDPI = "Graticule.defaultPreviewDPI"
@@ -110,8 +110,8 @@ final class BackendEnvironment: ObservableObject {
     @Published var enableCNBorders: Bool {
         didSet { UserDefaults.standard.set(enableCNBorders, forKey: Keys.enableCNBorders) }
     }
-    @Published var boxSelectOpensNewTab: Bool {
-        didSet { UserDefaults.standard.set(boxSelectOpensNewTab, forKey: Keys.boxSelectOpensNewTab) }
+    @Published var boxSelectOpensNewWorkspace: Bool {
+        didSet { UserDefaults.standard.set(boxSelectOpensNewWorkspace, forKey: Keys.boxSelectOpensNewWorkspace) }
     }
     @Published var datasetOpenBehavior: DatasetOpenBehavior {
         didSet { UserDefaults.standard.set(datasetOpenBehavior.rawValue, forKey: Keys.datasetOpenBehavior) }
@@ -130,7 +130,7 @@ final class BackendEnvironment: ObservableObject {
         self.sourceRootOverride = defaults.string(forKey: Keys.sourceRoot) ?? ""
         self.cnBorderDirOverride = defaults.string(forKey: Keys.cnBorderDir) ?? ""
         self.enableCNBorders = defaults.object(forKey: Keys.enableCNBorders) as? Bool ?? false
-        self.boxSelectOpensNewTab = defaults.object(forKey: Keys.boxSelectOpensNewTab) as? Bool ?? false
+        self.boxSelectOpensNewWorkspace = defaults.object(forKey: Keys.boxSelectOpensNewWorkspace) as? Bool ?? false
         let behaviorRaw = defaults.string(forKey: Keys.datasetOpenBehavior) ?? ""
         self.datasetOpenBehavior = DatasetOpenBehavior(rawValue: behaviorRaw) ?? .smart
         self.defaultPreviewLOD = defaults.object(forKey: Keys.defaultPreviewLOD) as? Bool ?? true

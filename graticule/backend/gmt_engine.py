@@ -1164,7 +1164,7 @@ class GMTEngine:
         os.makedirs(target_dir, exist_ok=True)
 
         zip_url = "https://github.com/gmt-china/china-geospatial-data/releases/latest/download/china-geospatial-data-UTF8.zip"
-        headers = {"User-Agent": "Graticule/0.8.0"}
+        headers = {"User-Agent": "Graticule/0.8.1"}
 
         with tempfile.NamedTemporaryFile(suffix=".zip", delete=False) as tmp_zip:
             tmp_path = tmp_zip.name

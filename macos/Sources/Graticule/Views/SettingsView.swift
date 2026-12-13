@@ -47,12 +47,12 @@ struct SettingsView: View {
                 Text(openBehaviorHint)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("Open selected region in", selection: $environment.boxSelectOpensNewTab) {
-                    Text("Current Tab").tag(false)
-                    Text("New Tab").tag(true)
+                Picker("Open selected region in", selection: $environment.boxSelectOpensNewWorkspace) {
+                    Text(WorkspaceDestination.preferred.currentTitle).tag(false)
+                    Text(WorkspaceDestination.preferred.newTitle).tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text("Hold Option while dragging to open the region in a new tab.")
+                Text("Hold Option while dragging to open the region in a new \(WorkspaceDestination.preferred.noun).")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

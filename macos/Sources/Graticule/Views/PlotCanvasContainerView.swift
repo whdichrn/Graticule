@@ -51,7 +51,7 @@ struct PlotCanvasContainerView: View {
                                 session.readout.zoomScale = scale
                             }
                         },
-                        onBoxSelected: { u0, v0, u1, v1, forceNewTab in
+                        onBoxSelected: { u0, v0, u1, v1, forceNewWorkspace in
                             Task {
                                 await workspace.handleBoxSelection(
                                     inSession: session.id,
@@ -59,7 +59,7 @@ struct PlotCanvasContainerView: View {
                                     v0: v0,
                                     u1: u1,
                                     v1: v1,
-                                    forceNewTab: forceNewTab
+                                    forceNewWorkspace: forceNewWorkspace
                                 )
                             }
                         }
@@ -127,7 +127,7 @@ struct PlotCanvasContainerView: View {
                     Button("Plot \(variable.shortName)") {
                         Task {
                             await workspace.selectVariable(datasetPath: path, varName: variable.name,
-                                                           inSession: session.id, openInNewTab: false)
+                                                           inSession: session.id, openInNewWorkspace: false)
                         }
                     }
                     .buttonStyle(.borderedProminent)
@@ -404,7 +404,7 @@ struct RegionBreadcrumbBar: View {
                             region: region,
                             label: session.regionHistory.current?.label,
                             explicitProjection: session.config?.projectionMode == "manual" ? session.config?.projection : nil,
-                            openInNewTab: true
+                            openInNewWorkspace: true
                         )
                     }
                 } label: {
@@ -412,7 +412,7 @@ struct RegionBreadcrumbBar: View {
                         .font(.caption)
                 }
                 .buttonStyle(.borderless)
-                .help("Open current region in a new native tab")
+                .help("Open current region in a new \(WorkspaceDestination.preferred.noun)")
             }
 
             Button {

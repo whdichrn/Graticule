@@ -201,7 +201,7 @@ final class GraticuleTests: XCTestCase {
         await client.configure(pythonPath: python, gmtPath: gmt, sourceRoot: root)
 
         let info = try await client.ping()
-        XCTAssertEqual(info.version, "0.8.0")
+        XCTAssertEqual(info.version, "0.8.1")
         XCTAssertFalse(info.gmtVersion.isEmpty)
 
         let ds = try await client.openDataset(path: tempNC.path)
@@ -270,7 +270,7 @@ final class GraticuleTests: XCTestCase {
         XCTAssertTrue(dataset.plotableVariables.first?.isTrack == true)
         XCTAssertTrue(GMTColorPalettes.builtInNames.contains("haxby"))
 
-        await workspace.selectVariable(datasetPath: dataset.filePath, varName: "value", inSession: id, openInNewTab: false)
+        await workspace.selectVariable(datasetPath: dataset.filePath, varName: "value", inSession: id, openInNewWorkspace: false)
         XCTAssertEqual(session.config?.sliceIndices, [:])
         XCTAssertEqual(session.currentRender?.resolvedConfig.cptRange, [1, 3], session.errorMessage ?? "")
         let result = try XCTUnwrap(session.currentRender)
@@ -539,10 +539,9 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
-    func testLegacyToolbarTracksSessionAndExcludesWindowControls() throws {
+    func testLegacyToolbarMenuExcludesWindowControls() throws {
         _ = NSApplication.shared
-        let session = PlotSession()
-        let toolbar = LegacyWorkspaceToolbar(session: session)
+        let toolbar = NSToolbar(identifier: "test")
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 700),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.toolbar = toolbar
@@ -551,26 +550,41 @@ final class GraticuleTests: XCTestCase {
         XCTAssertFalse(LegacyToolbarMenu.isToolbarPoint(.init(x: button.midX, y: button.midY), in: window))
         XCTAssertFalse(LegacyToolbarMenu.isToolbarPoint(.init(x: 500, y: 350), in: window))
         XCTAssertTrue(LegacyToolbarMenu.isToolbarPoint(.init(x: 500, y: button.midY), in: window))
-        let mode = try XCTUnwrap(toolbar.items.compactMap { $0 as? NSToolbarItemGroup }.first)
-        let fit = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Fit" })
-        let render = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Render" })
-        XCTAssertFalse(render.isEnabled)
-        XCTAssertFalse(fit.isEnabled)
-        let config = PlotConfig(variableName: "value")
-        session.config = config
-        session.interactionMode = .select
-        toolbar.updateItems()
-        XCTAssertEqual(mode.selectedIndex, 1)
-        XCTAssertTrue(render.isEnabled)
-        XCTAssertFalse(fit.isEnabled)
-        session.currentRender = RenderResult(imagePath: "preview.png", resolvedConfig: config, mapBbox: nil,
-                                             dimsCm: nil, hoverGridSize: 0, hoverB64: nil, elapsedSec: 0)
-        toolbar.updateItems()
-        XCTAssertTrue(fit.isEnabled)
     }
 
     @MainActor
-    func testWorkspaceTabIsPreparedOffscreen() {
+    func testIndependentWorkspacesUseDistinctSwiftUIScenes() {
+        _ = NSApplication.shared
+        let workspace = WorkspaceManager.shared
+        let previous = workspace.openWindowHandler
+        var opened: [UUID] = []
+        workspace.openWindowHandler = { opened.append($0) }
+        let parent = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        let first = workspace.openWorkspace(.window, from: parent)
+        let second = workspace.openWorkspace(.window, from: parent)
+        defer {
+            workspace.unregisterSession(id: first.id)
+            workspace.unregisterSession(id: second.id)
+            workspace.openWindowHandler = previous
+        }
+        XCTAssertNotEqual(first.id, second.id)
+        XCTAssertEqual(opened, [first.id, second.id])
+        XCTAssertTrue(workspace.session(for: first.id) === first)
+        XCTAssertEqual(workspace.activeSessionID, second.id)
+        XCTAssertNil(parent.tabbedWindows)
+        XCTAssertEqual(WorkspaceDestination.window.openTitle, "Open in New Window")
+        XCTAssertEqual(WorkspaceDestination.tab.openTitle, "Open in New Tab")
+        if #available(macOS 14.0, *) {
+            XCTAssertEqual(WorkspaceDestination.preferred, .tab)
+        } else {
+            XCTAssertEqual(WorkspaceDestination.preferred, .window)
+        }
+    }
+
+    @MainActor
+    func testWorkspaceTabIsPreparedOffscreen() throws {
+        guard #available(macOS 14.0, *) else { throw XCTSkip("Ventura uses independent windows") }
         _ = NSApplication.shared
         let workspace = WorkspaceManager.shared
         let session = workspace.session(for: UUID())
@@ -580,9 +594,6 @@ final class GraticuleTests: XCTestCase {
         parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
         let child = WorkspaceWindowView.makeTab(for: session, in: workspace, parent: parent)
         XCTAssertFalse(child.isVisible)
-        if #unavailable(macOS 14.0) {
-            XCTAssertTrue(child.toolbar is LegacyWorkspaceToolbar)
-        }
         XCTAssertTrue(session.window === child)
         XCTAssertEqual(child.tabbingIdentifier, parent.tabbingIdentifier)
         XCTAssertEqual(child.tabbingMode, .preferred)

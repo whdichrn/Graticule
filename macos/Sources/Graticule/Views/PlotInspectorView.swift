@@ -107,7 +107,7 @@ struct PlotInspectorView: View {
                     inSession: session.id,
                     region: region,
                     explicitProjection: session.config?.projectionMode == "manual" ? session.config?.projection : nil,
-                    openInNewTab: false
+                    openInNewWorkspace: false
                 )
             } else {
                 await session.refreshRecommendations()

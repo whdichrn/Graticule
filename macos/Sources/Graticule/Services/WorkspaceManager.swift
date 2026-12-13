@@ -3,6 +3,20 @@ import Combine
 import Foundation
 import UniformTypeIdentifiers
 
+enum WorkspaceDestination {
+    case window, tab
+
+    static var preferred: Self {
+        if #available(macOS 14.0, *) { return .tab }
+        return .window
+    }
+
+    var newTitle: String { self == .tab ? "New Tab" : "New Window" }
+    var currentTitle: String { self == .tab ? "Current Tab" : "Current Window" }
+    var openTitle: String { self == .tab ? "Open in New Tab" : "Open in New Window" }
+    var noun: String { self == .tab ? "tab" : "window" }
+}
+
 enum InteractionMode: String, CaseIterable, Sendable {
     case pan
     case select
@@ -301,7 +315,7 @@ final class WorkspaceManager: ObservableObject {
         do {
             let dest = environment.cnBorderDirOverride.trimmingCharacters(in: .whitespacesAndNewlines)
             var zipURL = URL(string: "https://github.com/gmt-china/china-geospatial-data/releases/latest/download/china-geospatial-data-UTF8.zip")!
-            let userAgent = "Graticule/0.8.0"
+            let userAgent = "Graticule/0.8.1"
 
             var apiReq = URLRequest(url: URL(string: "https://api.github.com/repos/gmt-china/china-geospatial-data/releases/latest")!)
             apiReq.timeoutInterval = 20
@@ -434,14 +448,13 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func spawnNewTab(from parentWindow: NSWindow? = nil) -> PlotSession {
+    @discardableResult
+    func openWorkspace(_ destination: WorkspaceDestination = .preferred, from parentWindow: NSWindow? = nil) -> PlotSession {
         let source = parentWindow?.tabbingIdentifier == WorkspaceWindowView.tabbingIdentifier
             ? parentWindow : activeSessionID.flatMap { sessions[$0]?.window }
-        let session = PlotSession(workspace: self)
-        sessions[session.id] = session
-        sessionOrder.append(session.id)
-        activeSessionID = session.id
-        if let source {
+        let session = session(for: UUID())
+        // Only Sonoma and later can bridge the SwiftUI toolbar into a hosted tab.
+        if #available(macOS 14.0, *), destination == .tab, let source {
             let parent = source.tabGroup?.selectedWindow ?? source
             let window = WorkspaceWindowView.makeTab(for: session, in: self, parent: parent)
             tabWindows[session.id] = window
@@ -522,7 +535,7 @@ final class WorkspaceManager: ObservableObject {
                 let targetSession: PlotSession
                 if isDrop {
                     // The drop belongs to the receiving workspace even if focus changed
-                    // while reading metadata. Only an empty tab can auto-plot a drop.
+                    // while reading metadata. Only an empty workspace can auto-plot a drop.
                     guard let sid = preferredSessionID, let current = sessions[sid],
                           current.datasetPath == nil, current.currentRender == nil,
                           current.inspectedTarget == nil else { continue }
@@ -539,7 +552,7 @@ final class WorkspaceManager: ObservableObject {
                           current.datasetPath == meta.filePath {
                     targetSession = current
                 } else {
-                    targetSession = spawnNewTab(from: preferredSessionID.flatMap { sessions[$0]?.window })
+                    targetSession = openWorkspace(from: preferredSessionID.flatMap { sessions[$0]?.window })
                 }
 
                 let shouldAutoPlot: Bool = {
@@ -558,7 +571,7 @@ final class WorkspaceManager: ObservableObject {
                         datasetPath: meta.filePath,
                         varName: firstVar.name,
                         inSession: targetSession.id,
-                        openInNewTab: false
+                        openInNewWorkspace: false
                     )
                 } else {
                     targetSession.inspectedTarget = .dataset(meta.filePath)
@@ -628,14 +641,14 @@ final class WorkspaceManager: ObservableObject {
         datasetPath: String,
         varName: String,
         inSession sessionID: UUID,
-        openInNewTab: Bool
+        openInNewWorkspace: Bool
     ) async {
         guard let ds = dataset(for: datasetPath),
               let variable = ds.variables.first(where: { $0.name == varName }) else {
             return
         }
 
-        let target: PlotSession = openInNewTab ? spawnNewTab(from: sessions[sessionID]?.window) : session(for: sessionID)
+        let target: PlotSession = openInNewWorkspace ? openWorkspace(from: sessions[sessionID]?.window) : session(for: sessionID)
         target.inspectedTarget = .variable(datasetPath: ds.filePath, variableName: variable.name)
 
         guard variable.isPlottable else {
@@ -703,7 +716,7 @@ final class WorkspaceManager: ObservableObject {
         region: [Double],
         label: String? = nil,
         explicitProjection: String? = nil,
-        openInNewTab: Bool
+        openInNewWorkspace: Bool
     ) async {
         let source = session(for: sessionID)
         guard var baseConfig = source.config, region.count == 4 else { return }
@@ -742,8 +755,8 @@ final class WorkspaceManager: ObservableObject {
         baseConfig.projectionMode = nextMode
         baseConfig.title = nextTitle
 
-        if openInNewTab {
-            let newSession = spawnNewTab(from: source.window)
+        if openInNewWorkspace {
+            let newSession = openWorkspace(from: source.window)
             newSession.datasetPath = source.datasetPath
             newSession.variableName = source.variableName
             newSession.config = baseConfig
@@ -802,7 +815,7 @@ final class WorkspaceManager: ObservableObject {
         v0: Double,
         u1: Double,
         v1: Double,
-        forceNewTab: Bool
+        forceNewWorkspace: Bool
     ) async {
         let source = session(for: sessionID)
         guard let render = source.currentRender,
@@ -827,8 +840,8 @@ final class WorkspaceManager: ObservableObject {
                 return
             }
             source.interactionMode = .pan
-            let newTab = forceNewTab || environment.boxSelectOpensNewTab
-            await applySubregion(inSession: sessionID, region: selected, openInNewTab: newTab)
+            let newWorkspace = forceNewWorkspace || environment.boxSelectOpensNewWorkspace
+            await applySubregion(inSession: sessionID, region: selected, openInNewWorkspace: newWorkspace)
         } catch {
             source.errorMessage = error.localizedDescription
         }
