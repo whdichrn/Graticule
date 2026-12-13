@@ -29,7 +29,7 @@ from .gmt_engine import GMTEngine, PlotConfig
 from .nc_reader import DatasetMeta, NetCDFMetadataReader
 from .sampling import ValueSampler
 
-SERVER_VERSION = "0.8.1"
+SERVER_VERSION = "0.8.2"
 HOVER_GRID_SIZE = 65
 PREVIEW_CACHE_LIMIT = 24
 DATASET_CACHE_LIMIT = 32
