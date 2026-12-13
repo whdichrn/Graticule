@@ -20,6 +20,17 @@ struct WorkspaceWindowView: View {
 
     static let tabbingIdentifier = "GraticuleWorkspace"
 
+    static var separateTitleRow: Bool {
+        if #available(macOS 26.0, *) { return false }
+        return true
+    }
+
+    private var inspectorHostsActions: Bool {
+        // Ventura's inspector is an ordinary view in the main content column.
+        if #available(macOS 14.0, *) { return showInspector }
+        return false
+    }
+
     // A new SwiftUI scene is already on screen when its view gets the window.
     // Construct secondary tabs offscreen so AppKit can group them first.
     @available(macOS 14.0, *)
@@ -48,9 +59,12 @@ struct WorkspaceWindowView: View {
         }
         .adaptiveInspector(isPresented: $showInspector) {
             PlotInspectorView(workspace: workspace, session: session)
+                .toolbar(id: "Graticule.Inspector") {
+                    if inspectorHostsActions { trailingActions }
+                }
         }
-        .navigationTitle(windowTitle)
-        .navigationSubtitle(windowSubtitle)
+        .navigationTitle(displayTitle)
+        .navigationSubtitle(Self.separateTitleRow ? "" : windowSubtitle)
         .toolbar(id: "Graticule.Workspace") {
             ToolbarItem(id: "mode", placement: .principal) {
                 Picker("Mode", selection: $session.interactionMode) {
@@ -122,34 +136,7 @@ struct WorkspaceWindowView: View {
                 .help("Re-render active plot (⌘R)")
             }
 
-            ToolbarItem(id: "script", placement: .primaryAction) {
-                Button {
-                    showScriptSheet = true
-                } label: {
-                    Label("Script", systemImage: "terminal")
-                }
-                .disabled(session.config == nil)
-                .help("Inspect or edit GMT script (⌘E)")
-            }
-
-            ToolbarItem(id: "export", placement: .primaryAction) {
-                Button {
-                    workspace.exportImage(for: session.id)
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-                .disabled(session.config == nil)
-                .help("Export publication image (⇧⌘E)")
-            }
-
-            ToolbarItem(id: "inspector", placement: .primaryAction) {
-                Button {
-                    showInspector.toggle()
-                } label: {
-                    Label("Inspector", systemImage: "sidebar.right")
-                }
-                .help("Toggle Inspector (⌥⌘I)")
-            }
+            if !inspectorHostsActions { trailingActions }
         }
         .background(WorkspaceWindowBridge(session: session))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
@@ -187,6 +174,46 @@ struct WorkspaceWindowView: View {
             await workspace.ensureBackendConfigured()
             workspace.flushPendingLaunchURLsIfReady()
         }
+    }
+
+    // Keep actions at the window edge even when the inspector owns its own toolbar column.
+    @ToolbarContentBuilder
+    private var trailingActions: some CustomizableToolbarContent {
+        ToolbarItem(id: "actionSpace", placement: .primaryAction) { Spacer() }
+        ToolbarItem(id: "script", placement: .primaryAction) {
+            Button {
+                showScriptSheet = true
+            } label: {
+                Label("Script", systemImage: "terminal")
+            }
+            .disabled(session.config == nil)
+            .help("Inspect or edit GMT script (⌘E)")
+        }
+
+        ToolbarItem(id: "export", placement: .primaryAction) {
+            Button {
+                workspace.exportImage(for: session.id)
+            } label: {
+                Label("Export", systemImage: "square.and.arrow.up")
+            }
+            .disabled(session.config == nil)
+            .help("Export publication image (⇧⌘E)")
+        }
+
+        ToolbarItem(id: "inspector", placement: .primaryAction) {
+            Button {
+                showInspector.toggle()
+            } label: {
+                Label("Inspector", systemImage: "sidebar.right")
+            }
+            .help("Toggle Inspector (⌥⌘I)")
+        }
+    }
+
+    // Expanded toolbars show only the title, so include the projection there.
+    private var displayTitle: String {
+        guard Self.separateTitleRow, !windowSubtitle.isEmpty else { return windowTitle }
+        return "\(windowTitle) · \(windowSubtitle)"
     }
 
     private var windowTitle: String {
@@ -333,6 +360,10 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
             super.viewDidMoveToWindow()
             guard let window, observedWindow !== window else { return }
             observedWindow = window
+            if WorkspaceWindowView.separateTitleRow {
+                // Keep the document title on its own row above the controls.
+                window.toolbarStyle = .expanded
+            }
             session.window = window
             window.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
             window.tabbingMode = WorkspaceDestination.preferred == .tab ? .preferred : .disallowed

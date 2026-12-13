@@ -593,12 +593,21 @@ final class GraticuleTests: XCTestCase {
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
         parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
         let child = WorkspaceWindowView.makeTab(for: session, in: workspace, parent: parent)
+        defer { child.contentViewController = nil }
         XCTAssertFalse(child.isVisible)
         XCTAssertTrue(session.window === child)
         XCTAssertEqual(child.tabbingIdentifier, parent.tabbingIdentifier)
         XCTAssertEqual(child.tabbingMode, .preferred)
         XCTAssertEqual(child.frame.width, parent.frame.width, accuracy: 0.5)
-        child.contentViewController = nil
+        child.contentView?.layoutSubtreeIfNeeded()
+        let toolbar = try XCTUnwrap(child.toolbar)
+        let items = toolbar.items.map(\.itemIdentifier)
+        XCTAssertEqual(Array(items.suffix(4)), [.flexibleSpace, .init("script"), .init("export"), .init("inspector")])
+        XCTAssertTrue(toolbar.centeredItemIdentifiers.contains(.init("render")))
+        XCTAssertTrue(toolbar.centeredItemIdentifiers.isDisjoint(with: items.suffix(3)))
+        if #unavailable(macOS 26.0) {
+            XCTAssertEqual(child.toolbarStyle, .expanded)
+        }
     }
 
     @MainActor
