@@ -611,6 +611,45 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testWorkspaceToolbarNamesCanBeReusedAfterClose() throws {
+        let first = WorkspaceToolbarPreference()
+        var second: WorkspaceToolbarPreference? = WorkspaceToolbarPreference()
+        let secondID = try XCTUnwrap(second?.identifier)
+        XCTAssertNotEqual(first.identifier, secondID)
+        second = nil
+        let replacement = WorkspaceToolbarPreference()
+        XCTAssertEqual(replacement.identifier, secondID)
+        XCTAssertNotEqual(first.identifier, replacement.identifier)
+    }
+
+    @MainActor
+    func testWorkspaceToolbarsDoNotMirrorItemChanges() throws {
+        guard #available(macOS 14.0, *) else { throw XCTSkip("Ventura uses independent windows") }
+        _ = NSApplication.shared
+        let workspace = WorkspaceManager.shared
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 740),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        let sessions = [workspace.session(for: UUID()), workspace.session(for: UUID())]
+        let tabs = sessions.map { WorkspaceWindowView.makeTab(for: $0, in: workspace, parent: parent) }
+        defer {
+            for tab in tabs { tab.contentViewController = nil }
+            for session in sessions { workspace.unregisterSession(id: session.id) }
+        }
+        for tab in tabs { tab.contentView?.layoutSubtreeIfNeeded() }
+        let first = try XCTUnwrap(tabs[0].toolbar)
+        let second = try XCTUnwrap(tabs[1].toolbar)
+        XCTAssertNotEqual(first.identifier, second.identifier)
+
+        // A layout change in one tab must never mutate an existing sibling.
+        let original = first.items.map(\.itemIdentifier)
+        let index = try XCTUnwrap(second.items.firstIndex { $0.itemIdentifier.rawValue == "script" })
+        second.removeItem(at: index)
+        XCTAssertFalse(second.items.contains { $0.itemIdentifier.rawValue == "script" })
+        XCTAssertEqual(first.items.map(\.itemIdentifier), original)
+    }
+
+    @MainActor
     func testInspectorWidthAcrossPagesAndRangeModes() throws {
         _ = NSApplication.shared
         let session = PlotSession()

@@ -6,6 +6,7 @@ struct WorkspaceWindowView: View {
     let sessionID: UUID
     @ObservedObject var workspace: WorkspaceManager
     @ObservedObject var session: PlotSession
+    @StateObject private var toolbarPreference = WorkspaceToolbarPreference()
 
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var showInspector = true
@@ -59,13 +60,13 @@ struct WorkspaceWindowView: View {
         }
         .adaptiveInspector(isPresented: $showInspector) {
             PlotInspectorView(workspace: workspace, session: session)
-                .toolbar(id: "Graticule.Inspector") {
+                .toolbar(id: toolbarPreference.identifier + ".Inspector") {
                     if inspectorHostsActions { trailingActions }
                 }
         }
         .navigationTitle(displayTitle)
         .navigationSubtitle(Self.separateTitleRow ? "" : windowSubtitle)
-        .toolbar(id: "Graticule.Workspace") {
+        .toolbar(id: toolbarPreference.identifier) {
             ToolbarItem(id: "mode", placement: .principal) {
                 Picker("Mode", selection: $session.interactionMode) {
                     Image(systemName: "hand.raised")
@@ -138,7 +139,7 @@ struct WorkspaceWindowView: View {
 
             if !inspectorHostsActions { trailingActions }
         }
-        .background(WorkspaceWindowBridge(session: session))
+        .background(WorkspaceWindowBridge(session: session, toolbarPreference: toolbarPreference))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -299,7 +300,12 @@ struct WorkspaceWindowView: View {
 
 // Share the display mode between SwiftUI windows and AppKit-hosted tabs.
 @MainActor
-final class WorkspaceToolbarPreference {
+final class WorkspaceToolbarPreference: ObservableObject {
+    // AppKit mirrors insertions across toolbars with the same ID, even while a
+    // tab is being built. Reuse names only after their previous owners are gone
+    // so SwiftUI doesn't save a new toolbar configuration for every tab ever opened.
+    private static let owners = NSMapTable<NSNumber, WorkspaceToolbarPreference>.strongToWeakObjects()
+    let identifier: String
     private let defaults: UserDefaults
     private let key = "workspaceToolbarDisplayMode"
     private var observation: NSKeyValueObservation?
@@ -307,6 +313,10 @@ final class WorkspaceToolbarPreference {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        var slot = 0
+        while Self.owners.object(forKey: NSNumber(value: slot)) != nil { slot += 1 }
+        identifier = "Graticule.Workspace.\(slot)"
+        Self.owners.setObject(self, forKey: NSNumber(value: slot))
     }
 
     func attach(to toolbar: NSToolbar) {
@@ -336,9 +346,10 @@ final class WorkspaceToolbarPreference {
 
 private struct WorkspaceWindowBridge: NSViewRepresentable {
     let session: PlotSession
+    let toolbarPreference: WorkspaceToolbarPreference
 
     func makeNSView(context: Context) -> WindowObserver {
-        WindowObserver(session: session)
+        WindowObserver(session: session, toolbarPreference: toolbarPreference)
     }
 
     func updateNSView(_ view: WindowObserver, context: Context) {}
@@ -346,11 +357,12 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
     final class WindowObserver: NSView {
         private let session: PlotSession
         private weak var observedWindow: NSWindow?
-        private let toolbarPreference = WorkspaceToolbarPreference()
+        private let toolbarPreference: WorkspaceToolbarPreference
         private var toolbarObservation: NSKeyValueObservation?
 
-        init(session: PlotSession) {
+        init(session: PlotSession, toolbarPreference: WorkspaceToolbarPreference) {
             self.session = session
+            self.toolbarPreference = toolbarPreference
             super.init(frame: .zero)
         }
 
