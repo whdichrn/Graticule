@@ -23,8 +23,8 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, quote, urlparse
 import webbrowser
 
+from ..backend.nc_reader import format_cdl
 from ..backend.service import GraticuleService
-from ..cli import format_cdl
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -287,6 +287,7 @@ class GraticuleWebServer:
                             "result": {
                                 "version": ping["version"],
                                 "gmt_version": ping["gmt_version"],
+                                "gmt_bin": ping["gmt_bin"],
                                 "gs_available": bool(ping["gs_bin"]),
                                 "gs_bin": ping["gs_bin"],
                                 "python": ping["python"],
@@ -587,14 +588,34 @@ class GraticuleWebServer:
         self.service.close()
 
 
+def detect_hpc_job() -> bool:
+    """Return True when running inside a batch-scheduler compute job."""
+    return any(os.environ.get(var) for var in ("SLURM_JOB_ID", "PBS_JOBID", "LSB_JOBID"))
+
+
+def pick_available_port(host: str, preferred_port: int = 8765) -> int:
+    """Return preferred_port if bindable on host, otherwise 0 (ephemeral free port)."""
+    if preferred_port <= 0:
+        return 0
+    probe_host = host or "127.0.0.1"
+    family = socket.AF_INET6 if ":" in probe_host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((probe_host, preferred_port))
+            return preferred_port
+        except OSError:
+            return 0
+
+
 def build_serve_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="graticule serve",
-        description="Start the Graticule local/SSH Web server",
+        prog="graticule --serve",
+        description="Start the Graticule HTTP server",
     )
     parser.add_argument("files", nargs="*", help="Optional dataset files to open on launch")
-    parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; 0 picks a free port)")
+    parser.add_argument("--host", default=None, help="Bind address (default: 127.0.0.1, or 0.0.0.0 in HPC jobs)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; auto-falls back if busy)")
     parser.add_argument("--root", default=None, help="Root directory allowed for file browsing (default: cwd)")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="Open Web UI in default browser")
     parser.add_argument("--no-token", action="store_true", help="Disable session access token (loopback only)")
@@ -606,7 +627,12 @@ def build_serve_parser() -> argparse.ArgumentParser:
 
 def run_serve_cli(argv: List[str]) -> int:
     args = build_serve_parser().parse_args(argv)
-    if args.no_token and args.host not in ("127.0.0.1", "localhost", "::1"):
+    in_hpc = detect_hpc_job()
+    host = args.host if args.host is not None else ("0.0.0.0" if in_hpc else "127.0.0.1")
+    require_token = not args.no_token
+    if in_hpc and host not in ("127.0.0.1", "localhost", "::1"):
+        require_token = True
+    if not require_token and host not in ("127.0.0.1", "localhost", "::1"):
         print(
             "Error: --no-token is only allowed on loopback hosts (127.0.0.1, localhost, ::1).",
             file=sys.stderr,
@@ -614,12 +640,13 @@ def run_serve_cli(argv: List[str]) -> int:
         return 2
 
     root_dir = args.root or os.getcwd()
+    port = pick_available_port(host, args.port)
     server = GraticuleWebServer(
-        host=args.host,
-        port=args.port,
+        host=host,
+        port=port,
         root_dir=root_dir,
         initial_files=args.files,
-        require_token=not args.no_token,
+        require_token=require_token,
         idle_timeout=args.idle_timeout,
     )
 
@@ -646,12 +673,17 @@ def run_serve_cli(argv: List[str]) -> int:
         }
         print("GRATICULE_READY " + json.dumps(ready, ensure_ascii=False), flush=True)
     else:
-        print("Graticule Web server started.")
+        print("Graticule server started.")
+        if args.port > 0 and server.port != args.port:
+            print(f"  Note           : port {args.port} was busy; using {server.port}")
         print(f"  Root directory : {server.root_lexical}")
         print(f"  Open URL       : {url}")
         if args.login_host:
             print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host}")
-        elif server.host in ("127.0.0.1", "localhost"):
+        elif in_hpc or server.host not in ("127.0.0.1", "localhost", "::1"):
+            login_hint = args.login_host or "<login_host>"
+            print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{login_hint}")
+        else:
             print(f"  SSH forwarding : ssh -L {server.port}:127.0.0.1:{server.port} {user}@{hostname}")
         if server.idle_timeout > 0:
             print(f"  Idle timeout   : {int(server.idle_timeout)}s")

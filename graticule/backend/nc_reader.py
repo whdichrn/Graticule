@@ -4,6 +4,7 @@ Parses file metadata, dimensions, coordinates, and variables lazily without load
 """
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 import os
 import netCDF4
@@ -334,3 +335,40 @@ class NetCDFMetadataReader:
         readable_path = resolve_nc_path(file_path)
         suffix = "["+",".join(indices)+"]" if indices else ""
         return f"{readable_path}?{var_meta.name}{suffix}"
+
+
+def _cdl_escape(value: object) -> str:
+    return (
+        str(value)
+        .replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+    )
+
+
+def format_cdl(meta: DatasetMeta) -> str:
+    """Format DatasetMeta as ncdump -h style CDL text."""
+    base_name = Path(meta.file_path).stem
+    lines: List[str] = [f"netcdf {base_name} {{"]
+
+    if meta.dimensions:
+        lines.append("dimensions:")
+        for key in sorted(meta.dimensions):
+            lines.append(f"\t{key} = {meta.dimensions[key]} ;")
+
+    if meta.variables:
+        lines.append("variables:")
+        for var in meta.variables.values():
+            dims = ", ".join(var.dimensions)
+            lines.append(f"\t{var.dtype} {var.name}({dims}) ;")
+            for attr_key, attr_val in var.attrs.items():
+                lines.append(f'\t\t{var.name}:{attr_key} = "{_cdl_escape(attr_val)}" ;')
+
+    if meta.global_attrs:
+        lines.append("")
+        lines.append("// global attributes:")
+        for attr_key, attr_val in meta.global_attrs.items():
+            lines.append(f'\t\t:{attr_key} = "{_cdl_escape(attr_val)}" ;')
+
+    lines.append("}")
+    return "\n".join(lines)

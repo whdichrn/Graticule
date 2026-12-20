@@ -1,479 +1,597 @@
-"""
-Command Line Interface (CLI) for Graticule.
-Supports:
-1. Headless batch rendering to image files (PNG, PDF, SVG, TIFF, JPG, EPS) via GMT 6.
-2. Dataset metadata inspection (-i / --info) and ncdump-style CDL (--cdl).
-3. Standalone GMT Modern Mode bash script generation (-s / --script-only).
-4. Local/SSH Web server launch (graticule serve).
-All output, messages, and arguments are in English without emojis.
+"""Unified CLI launcher for Graticule's HTTP server core.
+
+Examples:
+  graticule                              # Serve cwd; open GUI on macOS or serve headless elsewhere
+  graticule ./dataset.nc                 # Open a local dataset in a new GUI window
+  graticule ./data --web                 # Open a local folder in the browser Web UI
+  graticule ssh user@host:/path/to/data  # Sync, tunnel, and open a remote dataset or directory
+  graticule user@host:/path/to/file.nc   # Shorthand SSH target
+  graticule ssh://user@host/path/to/data # URI SSH target
+  graticule http://127.0.0.1:8765/?token=...  # Attach GUI or browser to a running server
+  graticule --serve --root /data         # Foreground server only (auto-falls back if port busy)
 """
 
 import argparse
-from copy import copy
-import math
+from dataclasses import dataclass, field
+import getpass
+import json
 import os
 from pathlib import Path
+import posixpath
+import signal
+import socket
+import subprocess
 import sys
+import tempfile
+import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
+from urllib.parse import parse_qs, quote, unquote, urlparse, urlunparse
+import urllib.request
+import uuid
+import webbrowser
 
-from .backend.gmt_engine import GMTEngine, PlotConfig
-from .backend.nc_reader import DatasetMeta, NetCDFMetadataReader
-
-
-_DIMENSIONLESS_UNITS = frozenset({"1", "none", "unitless", "-"})
-
-
-def parse_region_string(r_str: str) -> Tuple[float, float, float, float]:
-    """
-    Parses a region string in west/east/south/north format.
-    Accepts e.g. '110/125/18/30' or '-R110/125/18/30'.
-    """
-    cleaned = r_str.strip()
-    if cleaned.startswith("-R"):
-        cleaned = cleaned[2:]
-    parts = cleaned.split("/")
-    if len(parts) != 4:
-        raise ValueError(f"Invalid region format: '{r_str}'. Expected 'west/east/south/north'.")
-    region = tuple(map(float, parts))
-    if not all(math.isfinite(v) for v in region) or region[0] >= region[1] or region[2] >= region[3]:
-        raise ValueError("Region requires finite west < east and south < north.")
-    return region
+from .web.server import (
+    GraticuleWebServer,
+    SUPPORTED_EXTENSIONS,
+    detect_hpc_job,
+    pick_available_port,
+    run_serve_cli,
+)
 
 
-def parse_range_string(t_str: str) -> Tuple[float, float]:
-    """
-    Parses a value range in min/max format.
-    Accepts e.g. '-50/50' or '-T-50/50'.
-    """
-    cleaned = t_str.strip()
-    if cleaned.startswith("-T"):
-        cleaned = cleaned[2:]
-    parts = cleaned.split("/")
-    if len(parts) != 2:
-        raise ValueError(f"Invalid range format: '{t_str}'. Expected 'min/max'.")
-    values = tuple(map(float, parts))
-    if not all(math.isfinite(v) for v in values) or values[0] >= values[1]:
-        raise ValueError("Color range requires finite minimum < maximum.")
-    return values
+@dataclass
+class TargetSpec:
+    kind: str  # "local" | "ssh" | "url"
+    root_dir: str = ""
+    initial_files: List[str] = field(default_factory=list)
+    ssh_host: str = ""
+    remote_path: str = ""
+    base_url: str = ""
+    token: Optional[str] = None
+    web_url: str = ""
 
 
-def parse_slice_string(slice_str: str) -> Dict[str, int]:
-    """
-    Parses dimension slices formatted as 'dim1=idx1,dim2=idx2'.
-    """
-    slices: Dict[str, int] = {}
-    if not slice_str:
-        return slices
-    for item in slice_str.split(","):
-        item = item.strip()
-        if "=" not in item:
-            raise ValueError(f"Invalid slice: {item}. Use dim=index.")
-        dim, idx = item.split("=", 1)
-        if not dim.strip() or dim.strip() in slices:
-            raise ValueError(f"Empty or duplicate slice dimension: {dim}")
-        slices[dim.strip()] = int(idx.strip())
-    return slices
+def _shell_quote(value: str) -> str:
+    return "'" + value.replace("'", "'\\''") + "'"
 
 
-def _cdl_escape(value: object) -> str:
-    return (
-        str(value)
-        .replace("\\", "\\\\")
-        .replace('"', '\\"')
-        .replace("\n", "\\n")
-    )
+def _remote_path_expr(raw: str) -> str:
+    trimmed = (raw or "").strip()
+    if not trimmed or trimmed == "~":
+        return '"$HOME"'
+    if trimmed.startswith("~/"):
+        rest = trimmed[2:].replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+        return f'"$HOME/{rest}"'
+    return _shell_quote(trimmed)
 
 
-def format_cdl(meta: DatasetMeta) -> str:
-    """Format DatasetMeta as ncdump -h style CDL text."""
-    base_name = Path(meta.file_path).stem
-    lines: List[str] = [f"netcdf {base_name} {{"]
-
-    if meta.dimensions:
-        lines.append("dimensions:")
-        for key in sorted(meta.dimensions):
-            lines.append(f"\t{key} = {meta.dimensions[key]} ;")
-
-    if meta.variables:
-        lines.append("variables:")
-        for var in meta.variables.values():
-            dims = ", ".join(var.dimensions)
-            lines.append(f"\t{var.dtype} {var.name}({dims}) ;")
-            for attr_key, attr_val in var.attrs.items():
-                lines.append(f'\t\t{var.name}:{attr_key} = "{_cdl_escape(attr_val)}" ;')
-
-    if meta.global_attrs:
-        lines.append("")
-        lines.append("// global attributes:")
-        for attr_key, attr_val in meta.global_attrs.items():
-            lines.append(f'\t\t:{attr_key} = "{_cdl_escape(attr_val)}" ;')
-
-    lines.append("}")
-    return "\n".join(lines)
+def _split_remote_target(remote_path: str) -> tuple[str, Optional[str]]:
+    cleaned = (remote_path or "~").strip() or "~"
+    ext = posixpath.splitext(cleaned)[1].lower()
+    if ext in SUPPORTED_EXTENSIONS:
+        parent = posixpath.dirname(cleaned)
+        if not parent:
+            parent = "."
+        return parent, cleaned
+    return cleaned, None
 
 
-def print_dataset_info(meta: DatasetMeta) -> None:
-    """Prints formatted dataset metadata to stdout."""
-    print("=" * 72)
-    print(f"Dataset File: {meta.file_path}")
-    print(f"Variables:    {len(meta.variables)} total ({sum(1 for v in meta.variables.values() if v.is_plottable)} plottable)")
-    print("=" * 72)
-
-    print("\nDimensions:")
-    for dim_name, size in meta.dimensions.items():
-        coord_sample = ""
-        if dim_name in meta.dimension_coords:
-            c = meta.dimension_coords[dim_name]
-            if len(c) > 0:
-                coord_sample = f" [from {c[0]} to {c[-1]}]"
-        print(f"  - {dim_name:<16}: {size:>8}{coord_sample}")
-
-    print("\nVariables (plottable marked with *):")
-    for var_name, var in meta.variables.items():
-        star = "* " if var.is_plottable else "  "
-        dims_str = f"({', '.join(var.dimensions)})"
-        shape_str = f"{var.shape}"
-        units_str = f" [{var.attrs.get('units', '')}]" if "units" in var.attrs else ""
-        print(f" {star}{var_name:<20} {dims_str:<24} {shape_str:<16} {var.dtype}{units_str}")
-
-    if meta.global_attrs:
-        print("\nGlobal Attributes:")
-        for k, v in list(meta.global_attrs.items())[:15]:
-            v_str = str(v)
-            if len(v_str) > 60:
-                v_str = v_str[:57] + "..."
-            print(f"  - {k:<20}: {v_str}")
-        if len(meta.global_attrs) > 15:
-            print(f"  ... ({len(meta.global_attrs) - 15} more attributes)")
-    print("=" * 72)
+def _looks_like_ssh_shorthand(token: str) -> bool:
+    if "://" in token or ":" not in token:
+        return False
+    # Exclude Windows drive paths like C:\foo
+    if len(token) >= 2 and token[1] == ":" and token[0].isalpha() and (len(token) == 2 or token[2] in ("\\", "/")):
+        return False
+    # Prefer existing local files/dirs containing colons
+    if os.path.exists(os.path.expanduser(token)):
+        return False
+    host, _, path = token.partition(":")
+    return bool(host and path)
 
 
-def run_headless_plot(args, meta: DatasetMeta, engine: GMTEngine) -> int:
-    """Executes headless terminal plot generation or script export."""
-    var_name = args.variable
-    if not var_name:
-        for v in meta.variables.values():
-            if v.is_plottable:
-                var_name = v.name
-                break
+def parse_targets(raw_targets: List[str], root_override: Optional[str] = None) -> TargetSpec:
+    """Parse positional CLI targets into a local, SSH, or existing-URL TargetSpec."""
+    targets = [t.strip() for t in raw_targets if t.strip()]
+    if not targets:
+        root = os.path.abspath(os.path.expanduser(root_override or os.getcwd()))
+        return TargetSpec(kind="local", root_dir=root)
 
-    if not var_name or var_name not in meta.variables:
-        print(f"Error: Variable '{var_name}' not found in dataset.", file=sys.stderr)
-        print("Available variables:", file=sys.stderr)
-        for v in meta.variables.values():
-            if v.is_plottable:
-                print(f"  - {v.name}", file=sys.stderr)
-        return 1
-
-    var = meta.variables[var_name]
-    if not var.is_plottable:
-        raise ValueError(var.unsupported_reason or "Variable is not a numeric grid or track.")
-
-    slice_indices = parse_slice_string(args.slice) if args.slice else {}
-    grid_spec = NetCDFMetadataReader.build_gmt_grid_spec(meta.file_path, var, slice_indices)
-
-    region: Optional[Tuple[float, float, float, float]] = None
-    if args.region:
-        region = parse_region_string(args.region)
-    elif var.x_range and var.y_range:
-        region = (var.x_range[0], var.x_range[1], var.y_range[0], var.y_range[1])
-
-    projection = args.projection
-    if not projection:
-        projs = GMTEngine.get_recommended_projections(region, var.name, var.attrs, is_track=var.is_track)
-        projection = projs[0][1] if var.is_geographic else "X16c/10c"
-
-    use_categorical = bool(getattr(args, "categorical", False)) or (
-        var.is_categorical and not args.discrete and not getattr(args, "continuous", False)
-    )
-    default_cpt, default_sym = GMTEngine.default_style_for_variable(var.name)
-    cpt = args.cpt or ("categorical" if use_categorical else default_cpt)
-    symmetric = bool(args.symmetric_range) or (default_sym and not use_categorical and not args.cpt)
-
-    cpt_range: Optional[Tuple[float, float]] = None
-    if args.range:
-        cpt_range = parse_range_string(args.range)
-    elif not use_categorical or not var.flag_values:
-        mask_mode = args.mask or "none"
-        info = engine.get_masked_grid_info(grid_spec, region, mask_mode)
-        if info:
-            zmin = info.get("z_min", 0.0)
-            zmax = info.get("z_max", 0.0)
-            if symmetric:
-                max_abs = max(abs(zmin), abs(zmax))
-                cpt_range = (-max_abs, max_abs)
-            elif zmin != zmax:
-                cpt_range = (zmin, zmax)
-            else:
-                cpt_range = (zmin - 1.0, zmax + 1.0)
-
-    title = args.title if args.title is not None else var.display_title.strip('"\'')
-    raw_unit = str(var.attrs.get("units", ""))
-    default_cb_label = "" if (use_categorical or raw_unit.strip().lower() in _DIMENSIONLESS_UNITS) else raw_unit
-    interpolation = args.interpolation
-    if use_categorical and interpolation == "c":
-        interpolation = "n"
-
-    border_mode = getattr(args, "border_mode", "none") or "none"
-    if border_mode == "none" and args.borders:
-        border_mode = "gmt_global"
-
-    config = PlotConfig(
-        grid_spec=grid_spec,
-        region=region,
-        projection=projection,
-        cpt=cpt,
-        cpt_range=cpt_range,
-        cpt_reverse=args.reverse_cpt,
-        cpt_continuous=(not args.discrete and not use_categorical),
-        cpt_categorical=use_categorical,
-        flag_values=tuple(var.flag_values) if use_categorical else (),
-        flag_meanings=tuple(var.flag_meanings) if use_categorical else (),
-        mask_mode=args.mask or "none",
-        mask_color=args.mask_color,
-        source_path=meta.file_path,
-        variable_name=var.name,
-        slice_indices=slice_indices,
-        is_geographic=var.is_geographic,
-        variable_description=" ".join(
-            str(var.attrs.get(k, "")) for k in ("standard_name", "long_name", "units", "comment", "description")
-        ).strip(),
-        projection_mode="manual" if args.projection else "auto",
-        show_frame=not args.no_frame,
-        frame_sides=args.frame_sides,
-        x_interval=args.x_interval,
-        y_interval=args.y_interval,
-        title_size=args.title_size,
-        annotation_size=args.annotation_size,
-        label_size=args.label_size,
-        symmetric_cpt=bool(args.symmetric_range),
-        cpt_levels=args.levels,
-        coast_resolution=args.coast_resolution,
-        coast_pen=args.coast_pen,
-        interpolation=interpolation,
-        nan_color=args.nan_color,
-        preview=args.preview,
-        makecpt_args=args.makecpt_args,
-        coast_args=args.coast_args,
-        colorbar_args=args.colorbar_args,
-        show_coast=not args.no_coast,
-        show_borders=bool(args.borders or border_mode in ("gmt_global", "global_cn_l1", "global_cn_la")),
-        border_mode=border_mode,
-        border_pen=getattr(args, "border_pen", "0.5p,gray25"),
-        cn_border_dir=getattr(args, "cn_border_dir", ""),
-        show_grid=not args.no_grid,
-        show_colorbar=not args.no_colorbar,
-        colorbar_title=args.colorbar_label if args.colorbar_label is not None else default_cb_label,
-        dpi=args.dpi,
-        title=title,
-        extra_args=args.extra_args or "",
-        gmt_conf=args.gmt_conf or "",
-    )
-
-    config.validate()
-
-    if args.script_only:
-        script_target = (
-            str(Path(args.output).with_suffix(".png"))
-            if args.output and args.output.lower().endswith(".sh")
-            else args.output or "plot.png"
-        )
-        script = engine.generate_script(config, script_target)
-        if args.output and not args.output.lower().endswith((".png", ".jpg", ".jpeg", ".pdf", ".svg", ".tif")):
-            with open(args.output, "w", encoding="utf-8") as f:
-                f.write(script)
-            print(f"GMT script saved to: {args.output}")
+    # Support `graticule ssh host:/path` or `graticule ssh host`
+    if targets[0] == "ssh" and len(targets) >= 2:
+        raw = targets[1]
+        if raw.startswith("ssh://"):
+            return parse_targets([raw], root_override=root_override)
+        if ":" in raw:
+            host, _, path = raw.partition(":")
         else:
-            print(script)
-        return 0
+            host, path = raw, (root_override or "~")
+        remote_root, remote_file = _split_remote_target(path)
+        return TargetSpec(
+            kind="ssh",
+            ssh_host=host,
+            remote_path=remote_root,
+            initial_files=[remote_file] if remote_file else [],
+        )
 
-    if not args.output:
-        args.output = var.name.replace("/", "_") + ".png"
+    if len(targets) == 1:
+        single = targets[0]
+        if single.startswith(("http://", "https://")):
+            parsed = urlparse(single)
+            q = parse_qs(parsed.query)
+            token = q.get("token", [None])[0]
+            base_url = urlunparse((parsed.scheme, parsed.netloc, "", "", "", ""))
+            web_url = f"{base_url}/?token={token}" if token else f"{base_url}/"
+            return TargetSpec(kind="url", base_url=base_url, token=token, web_url=web_url)
+        if single.startswith("ssh://"):
+            parsed = urlparse(single)
+            host = parsed.netloc
+            if parsed.port:
+                host = parsed.hostname or host
+            path = unquote(parsed.path or "/")
+            if path.startswith("/~"):
+                path = path[1:]
+            remote_root, remote_file = _split_remote_target(path)
+            return TargetSpec(
+                kind="ssh",
+                ssh_host=host,
+                remote_path=remote_root,
+                initial_files=[remote_file] if remote_file else [],
+            )
+        if _looks_like_ssh_shorthand(single):
+            host, _, path = single.partition(":")
+            remote_root, remote_file = _split_remote_target(path)
+            return TargetSpec(
+                kind="ssh",
+                ssh_host=host,
+                remote_path=remote_root,
+                initial_files=[remote_file] if remote_file else [],
+            )
 
-    print(f"Rendering variable '{var.name}'...")
-    print(f"  Projection: -J{config.projection}")
-    if config.region:
-        w, e, s, n = config.region
-        print(f"  Region:     -R{w:.4f}/{e:.4f}/{s:.4f}/{n:.4f}")
-    print(f"  Colormap:   -C{config.cpt} (Range: {config.cpt_range})")
-    print(f"  Output:     {args.output} (DPI: {config.dpi})")
+    # Local file(s) and/or directory
+    resolved = [os.path.abspath(os.path.expanduser(t)) for t in targets]
+    files = [p for p in resolved if os.path.isfile(p)]
+    dirs = [p for p in resolved if os.path.isdir(p)]
+    if root_override:
+        root = os.path.abspath(os.path.expanduser(root_override))
+    elif len(dirs) == 1 and not files:
+        root = dirs[0]
+    else:
+        bases = [os.path.dirname(f) for f in files] + dirs
+        try:
+            root = os.path.commonpath(bases) if bases else os.getcwd()
+        except ValueError:
+            root = os.path.dirname(files[0]) if files else os.getcwd()
+    return TargetSpec(kind="local", root_dir=root, initial_files=files)
 
-    t0 = time.perf_counter()
+
+def write_gui_handoff(
+    *,
+    base_url: str,
+    token: Optional[str],
+    label: str,
+    root_dir: str,
+    initial_files: List[str],
+    is_remote: bool,
+) -> str:
+    """Write a 0600 temporary JSON handoff payload for Graticule.app."""
+    payload = {
+        "base_url": base_url,
+        "token": token,
+        "label": label,
+        "root_dir": root_dir,
+        "initial_files": initial_files,
+        "is_remote": is_remote,
+    }
+    handoff_path = os.path.join(tempfile.gettempdir(), f"graticule_handoff_{uuid.uuid4().hex}.json")
+    fd = os.open(handoff_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        json.dump(payload, stream, ensure_ascii=False)
+    return handoff_path
+
+
+def find_macos_app() -> Optional[str]:
+    if sys.platform != "darwin":
+        return None
+    repo_app = Path(__file__).resolve().parent.parent / "macos" / "dist" / "Graticule.app"
+    for cand in ("/Applications/Graticule.app", str(repo_app)):
+        if os.path.isdir(cand):
+            return cand
+    return None
+
+
+def open_in_gui(handoff_path: str) -> None:
+    app_path = find_macos_app()
+    url = f"graticule://open?handoff={quote(handoff_path, safe='')}"
+    cmd = ["/usr/bin/open", "-a", app_path, url] if app_path else ["/usr/bin/open", url]
+    subprocess.run(cmd, check=True)
+
+
+def _choose_frontend(args: argparse.Namespace) -> str:
+    if args.serve or args.json_startup:
+        return "serve"
+    if args.web:
+        return "web"
+    if args.gui:
+        return "gui"
+    if (
+        sys.platform == "darwin"
+        and not os.environ.get("SSH_CONNECTION")
+        and not os.environ.get("SSH_TTY")
+        and find_macos_app() is not None
+    ):
+        return "gui"
+    return "serve"
+
+
+def _find_free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _sync_backend_over_ssh(host: str) -> None:
+    source_root = str(Path(__file__).resolve().parent.parent)
+    tar_proc = subprocess.Popen(
+        ["/usr/bin/tar", "-cf", "-", "--exclude=__pycache__", "--exclude=*.pyc", "--exclude=.DS_Store", "-C", source_root, "graticule"],
+        stdout=subprocess.PIPE,
+        env={**os.environ, "COPYFILE_DISABLE": "1"},
+    )
+    ssh_proc = subprocess.Popen(
+        [
+            "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host,
+            'mkdir -p "$HOME/.cache/graticule-remote" && rm -rf "$HOME/.cache/graticule-remote/graticule" && tar -xf - -C "$HOME/.cache/graticule-remote"',
+        ],
+        stdin=tar_proc.stdout,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    assert tar_proc.stdout is not None
+    tar_proc.stdout.close()
+    _, err = ssh_proc.communicate(timeout=60)
+    tar_proc.wait(timeout=30)
+    if tar_proc.returncode != 0 or ssh_proc.returncode != 0:
+        raise RuntimeError(f"Failed to sync backend to {host}: {err.strip()}")
+
+
+def _detect_remote_python(host: str) -> str:
+    probe = r"""
+best_any=""
+seen=""
+check_py() {
+  py="$1"
+  [ -n "$py" ] && [ -x "$py" ] || return 0
+  case " $seen " in *" $py "*) return 0 ;; esac
+  seen="$seen $py"
+  if "$py" -B -c "import numpy, xarray, netCDF4" >/dev/null 2>&1; then
+    dir="$(dirname "$py")"
+    if [ -x "$dir/gmt" ]; then
+      echo "$py"
+      exit 0
+    fi
+    [ -z "$best_any" ] && best_any="$py"
+  fi
+}
+[ -n "${CONDA_PREFIX:-}" ] && check_py "$CONDA_PREFIX/bin/python"
+for py in $(sh -lc 'command -v python3 2>/dev/null; command -v python 2>/dev/null' 2>/dev/null); do
+  check_py "$py"
+done
+if command -v conda >/dev/null 2>&1; then
+  cbase="$(conda info --base 2>/dev/null || true)"
+  if [ -n "$cbase" ]; then
+    for py in "$cbase"/envs/*/bin/python; do
+      check_py "$py"
+    done
+  fi
+fi
+for py in "$HOME"/micromamba/envs/*/bin/python "$HOME"/miniforge3/envs/*/bin/python "$HOME"/miniconda3/envs/*/bin/python "$HOME"/anaconda3/envs/*/bin/python "$HOME"/mambaforge/envs/*/bin/python; do
+  check_py "$py"
+done
+[ -n "$best_any" ] && echo "$best_any" && exit 0
+exit 42
+"""
+    res = subprocess.run(
+        ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, "sh -s"],
+        input=probe,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if res.returncode == 0 and res.stdout.strip():
+        return res.stdout.strip().splitlines()[-1].strip()
+    if res.returncode == 42:
+        raise RuntimeError(f"No remote Python with numpy/xarray/netCDF4 found on {host}. Pass --python PATH.")
+    raise RuntimeError(f"SSH Python probe failed on {host}: {res.stderr.strip()}")
+
+
+def _wait_for_bootstrap(base_url: str, token: Optional[str], timeout_sec: float = 15.0) -> None:
+    headers = {"X-Graticule-Token": token} if token else {}
+    deadline = time.monotonic() + timeout_sec
+    last_err = "no response"
+    while time.monotonic() < deadline:
+        try:
+            req = urllib.request.Request(f"{base_url}/api/bootstrap", headers=headers)
+            with urllib.request.urlopen(req, timeout=3):
+                return
+        except Exception as exc:
+            last_err = str(exc)
+            time.sleep(0.25)
+    raise RuntimeError(f"Timed out connecting to {base_url}: {last_err}")
+
+
+def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) -> int:
+    host = spec.ssh_host
+    print(f"Syncing Graticule backend to {host}...", flush=True)
+    _sync_backend_over_ssh(host)
+
+    remote_py = args.python or _detect_remote_python(host)
+    remote_bin = posixpath.dirname(remote_py)
+    root_expr = _remote_path_expr(spec.remote_path or "~")
+    remote_cmd = (
+        f'env PATH={_shell_quote(remote_bin)}:"$PATH" PYTHONPATH="$HOME/.cache/graticule-remote" '
+        f"{_shell_quote(remote_py)} -B -m graticule --serve --host 127.0.0.1 --port 0 "
+        f"--idle-timeout {int(args.idle_timeout or 3600)} --json-startup --root {root_expr}"
+    )
+
+    srv = subprocess.Popen(
+        [
+            "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12",
+            "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+            host, remote_cmd,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    tun: Optional[subprocess.Popen[str]] = None
+    remote_pid: Optional[int] = None
+    stop_event = threading.Event()
+
+    def _on_signal(_signum, _frame):
+        stop_event.set()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _on_signal)
+        except Exception:
+            pass
+
     try:
-        engine.render(config, args.output)
-        elapsed = time.perf_counter() - t0
-        file_size_kb = os.path.getsize(args.output) / 1024.0 if os.path.exists(args.output) else 0
-        print(f"Successfully generated: {args.output} ({file_size_kb:.1f} KB in {elapsed:.2f} s)")
+        assert srv.stdout is not None and srv.stderr is not None
+        ready_line = ""
+        for line in srv.stdout:
+            if line.startswith("GRATICULE_READY "):
+                ready_line = line.strip()
+                break
+        if not ready_line:
+            raise RuntimeError(f"Remote backend failed to start:\n{srv.stderr.read().strip()}")
+        ready = json.loads(ready_line[len("GRATICULE_READY "):])
+        remote_port = int(ready["port"])
+        remote_pid = int(ready["pid"])
+        token = ready.get("token")
+        remote_root = ready["root_dir"]
+
+        local_port = pick_available_port("127.0.0.1", args.port) if args.port else _find_free_local_port()
+        if local_port == 0:
+            local_port = _find_free_local_port()
+
+        tun = subprocess.Popen(
+            [
+                "/usr/bin/ssh", "-N", "-o", "BatchMode=yes", "-o", "ExitOnForwardFailure=yes",
+                "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
+                "-L", f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+                host,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        base_url = f"http://127.0.0.1:{local_port}"
+        web_url = f"{base_url}/?token={token}" if token else f"{base_url}/"
+        _wait_for_bootstrap(base_url, token)
+
+        initial_files: List[str] = []
+        for raw_f in spec.initial_files:
+            if raw_f.startswith("~/"):
+                initial_files.append(posixpath.join(remote_root, posixpath.basename(raw_f)))
+            else:
+                initial_files.append(raw_f)
+
+        print(f"Connected to {host}:{remote_root}", flush=True)
+        print(f"  Local URL      : {web_url}", flush=True)
+        print("  Press Ctrl+C to disconnect and stop remote server.", flush=True)
+
+        if frontend == "gui":
+            handoff = write_gui_handoff(
+                base_url=base_url,
+                token=token,
+                label=f"{host}:{remote_root}",
+                root_dir=remote_root,
+                initial_files=initial_files,
+                is_remote=True,
+            )
+            open_in_gui(handoff)
+        elif frontend == "web":
+            webbrowser.open(web_url)
+
+        while not stop_event.is_set() and srv.poll() is None and tun.poll() is None:
+            stop_event.wait(0.3)
         return 0
-    except Exception as e:
-        print(f"Rendering Error:\n{e}", file=sys.stderr)
-        return 1
+    finally:
+        if tun is not None and tun.poll() is None:
+            tun.terminate()
+            try:
+                tun.wait(timeout=3)
+            except Exception:
+                tun.kill()
+        if srv.poll() is None:
+            srv.terminate()
+            try:
+                srv.wait(timeout=3)
+            except Exception:
+                srv.kill()
+        if remote_pid:
+            subprocess.run(
+                ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", host, f"kill -TERM {remote_pid} 2>/dev/null || true"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+
+
+def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str) -> int:
+    in_hpc = detect_hpc_job()
+    host = args.host if args.host is not None else ("0.0.0.0" if in_hpc else "127.0.0.1")
+    require_token = not args.no_token
+    if in_hpc and host not in ("127.0.0.1", "localhost", "::1"):
+        require_token = True
+    if not require_token and host not in ("127.0.0.1", "localhost", "::1"):
+        print("Error: --no-token is only allowed on loopback hosts (127.0.0.1, localhost, ::1).", file=sys.stderr)
+        return 2
+
+    preferred = args.port if args.port is not None else (0 if frontend == "gui" else 8765)
+    port = pick_available_port(host, preferred)
+    server = GraticuleWebServer(
+        host=host,
+        port=port,
+        root_dir=spec.root_dir,
+        initial_files=spec.initial_files,
+        require_token=require_token,
+        idle_timeout=args.idle_timeout,
+    )
+
+    def _handle_stop(_signum, _frame):
+        threading.Thread(target=server._httpd.shutdown, daemon=True).start()
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            signal.signal(sig, _handle_stop)
+        except Exception:
+            pass
+
+    base_url = f"http://{server.host}:{server.port}"
+    url = server.url(include_token=True)
+    user = getpass.getuser()
+    hostname = socket.gethostname()
+
+    if args.json_startup:
+        ready = {
+            "host": server.host,
+            "port": server.port,
+            "token": server.token,
+            "root_dir": server.root_lexical,
+            "pid": os.getpid(),
+            "url": url,
+        }
+        print("GRATICULE_READY " + json.dumps(ready, ensure_ascii=False), flush=True)
+    else:
+        print("Graticule server started.")
+        if preferred > 0 and server.port != preferred:
+            print(f"  Note           : port {preferred} was busy; using {server.port}")
+        print(f"  Root directory : {server.root_lexical}")
+        print(f"  Open URL       : {url}")
+        if args.login_host:
+            print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host}")
+        elif in_hpc or server.host not in ("127.0.0.1", "localhost", "::1"):
+            print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host or '<login_host>'}")
+        else:
+            print(f"  SSH forwarding : ssh -L {server.port}:127.0.0.1:{server.port} {user}@{hostname}")
+        if server.idle_timeout > 0:
+            print(f"  Idle timeout   : {int(server.idle_timeout)}s")
+        print("  Press Ctrl+C to stop.")
+        sys.stdout.flush()
+
+    if frontend == "gui":
+        handoff = write_gui_handoff(
+            base_url=base_url,
+            token=server.token,
+            label=os.path.basename(server.root_lexical) or server.root_lexical,
+            root_dir=server.root_lexical,
+            initial_files=list(server.initial_files),
+            is_remote=False,
+        )
+        open_in_gui(handoff)
+    elif frontend == "web":
+        try:
+            webbrowser.open(url)
+        except Exception:
+            pass
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.close()
+    return 0
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Constructs the argument parser for the CLI."""
     parser = argparse.ArgumentParser(
         prog="graticule",
-        description="Graticule: Fast NetCDF Viewer & Cartographic Plotter powered by GMT 6",
+        description="Graticule: Server-first NetCDF/GMT viewer & plotter launcher",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Inspect NetCDF dataset structure or CDL headlessly:
-  graticule dataset.nc
-  graticule dataset.nc --cdl
-
-  # Render high-resolution PNG image headlessly:
-  graticule dataset.nc -v elevation -o map.png -J IntMollOcean -C turbo --mask land --dpi 300
-
-  # Render categorical flag grid with automatic CF flag detection:
-  graticule GEBCO_2026_TID.nc -v tid --categorical -o tid.png
-
-  # Launch local or SSH-forwarded Web UI:
-  graticule serve --root /data --port 8765
-  graticule serve dataset.nc --open
-
-  # Output standalone reproducible GMT Modern Mode bash script:
-  graticule dataset.nc -v elevation -s > run_plot.sh
+  graticule                              Open current directory (GUI on macOS, server elsewhere)
+  graticule dataset.nc                   Open local dataset in a new GUI window
+  graticule ./data --web                 Open local directory in browser Web UI
+  graticule ssh user@host:/path/to/data  Connect to remote SSH host in foreground
+  graticule user@host:/path/to/data      Shorthand SSH target
+  graticule --serve --root /data         Start HTTP server without launching a UI
         """,
     )
-
-    parser.add_argument("file", nargs="*", help="One or more NetCDF / HDF / GMT grid / NPZ files")
-    parser.add_argument("-v", "--variable", default=None, help="Variable name to plot")
-    parser.add_argument("-i", "--info", action="store_true", help="Print dataset metadata and variable information")
-    parser.add_argument("--cdl", action="store_true", help="Print ncdump -h style CDL header summary")
-    parser.add_argument("-o", "--output", default=None, help="Output image file path (.png, .pdf, .svg, .tif, .jpg, .eps)")
-    parser.add_argument("-s", "--script-only", action="store_true", help="Generate standalone GMT bash script instead of image")
-
-    # Cartographic Parameters
-    parser.add_argument("-R", "--region", default=None, help="Bounding box: west/east/south/north (e.g. 110/125/18/30)")
-    parser.add_argument("-J", "--projection", default=None, help="GMT projection code or 'IntMollOcean' (e.g. Q16c, M16c, IntMollOcean)")
-    parser.add_argument("-C", "--cpt", default=None, help="Colormap palette name (e.g. panoply, turbo, haxby, polar, categorical)")
-    parser.add_argument("-T", "--range", default=None, help="Data range: min/max (e.g. -50/50)")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("-Z", "--continuous", action="store_true", default=False, help="Continuous CPT (GMT makecpt -Z)")
-    mode.add_argument("--discrete", action="store_true", help="Discrete CPT using --levels intervals")
-    mode.add_argument("--categorical", action="store_true", help="Categorical flag/class CPT (# CATEGORICAL)")
-    parser.add_argument("--symmetric-range", action="store_true", help="Center automatically scanned CPT range on zero")
-    parser.add_argument("--levels", type=int, default=16, help="Number of discrete color intervals (default 16)")
-    parser.add_argument("-I", "--reverse-cpt", action="store_true", help="Invert colormap palette (-I)")
-
-    # Overlays & Masking
-    parser.add_argument("--mask", choices=["none", "land", "ocean"], default="none", help="Masking mode: 'none', 'land' (ocean data only), or 'ocean' (land data only)")
-    parser.add_argument("--no-coast", action="store_true", help="Do not draw coastlines")
-    parser.add_argument("--borders", action="store_true", help="Draw political country borders")
-    parser.add_argument(
-        "--border-mode",
-        choices=["none", "gmt_global", "cn_l1", "cn_la", "global_cn_l1", "global_cn_la"],
-        default="none",
-        help="Border overlay mode (supports GMT-China CN-border datasets)",
-    )
-    parser.add_argument("--border-pen", default="0.5p,gray25", help="GMT pen for CN-border overlay")
-    parser.add_argument("--cn-border-dir", default="", help="Optional directory containing CN-border-*.gmt")
-    parser.add_argument("--no-grid", action="store_true", help="Hide gridlines; retain frame and tick labels")
-    parser.add_argument("--no-colorbar", action="store_true", help="Do not draw colorbar")
-
-    # Layout & Output
-    parser.add_argument("--title", default=None, help="Custom map title")
-    parser.add_argument("--dpi", type=int, default=300, help="Output image resolution in DPI (default: 300)")
-    parser.add_argument("--slice", default=None, help="Extra dimension slices: dim1=idx1,dim2=idx2")
-    parser.add_argument("--extra-args", default="", help="Extra GMT command-line flags (e.g. -W0.5p,blue -BWSen)")
-    parser.add_argument("--gmt-conf", default="", help="Extra gmt.conf key=val settings (e.g. MAP_FRAME_TYPE=plain)")
-    parser.add_argument("--no-frame", action="store_true", help="Hide map frame and tick labels")
-    parser.add_argument("--frame-sides", default="WSen", help="GMT frame sides (default WSen)")
-    parser.add_argument("--x-interval", type=float, default=0, help="X annotation/grid interval; 0=auto")
-    parser.add_argument("--y-interval", type=float, default=0, help="Y annotation/grid interval; 0=auto")
-    parser.add_argument("--title-size", type=float, default=14, help="Title font size in points")
-    parser.add_argument("--annotation-size", type=float, default=10, help="Tick label font size in points")
-    parser.add_argument("--label-size", type=float, default=11, help="Axis label font size in points")
-    parser.add_argument("--colorbar-label", default=None, help="Colorbar label (default variable units)")
-    parser.add_argument("--mask-color", default="gray90", help="Land/ocean mask fill")
-    parser.add_argument("--nan-color", default="gray90", help="Missing data color")
-    parser.add_argument("--coast-resolution", choices=list("clihfa"), default="l", help="Coastline resolution")
-    parser.add_argument("--coast-pen", default="0.4p,gray25", help="GMT coastline pen")
-    parser.add_argument("--interpolation", choices=list("nlcb"), default="c", help="Nearest, linear, cubic, B-spline")
-    parser.add_argument("--preview", action="store_true", help="Use reduced resolution for large grids; default uses full data")
-    parser.add_argument("--makecpt-args", default="", help="Extra makecpt module arguments")
-    parser.add_argument("--coast-args", default="", help="Extra coast module arguments")
-    parser.add_argument("--colorbar-args", default="", help="Extra colorbar module arguments")
-
+    parser.add_argument("target", nargs="*", help="Local file/folder, SSH target (host:/path or ssh://...), or running server URL")
+    ui = parser.add_mutually_exclusive_group()
+    ui.add_argument("--gui", action="store_true", help="Open in a new macOS Graticule.app window")
+    ui.add_argument("--web", action="store_true", help="Open in the default web browser")
+    ui.add_argument("--serve", action="store_true", help="Run HTTP server only (no UI launch)")
+    parser.add_argument("--host", default=None, help="Bind address (default: 127.0.0.1, or 0.0.0.0 in HPC jobs)")
+    parser.add_argument("--port", type=int, default=None, help="Bind port (default: 8765 for --serve/--web, ephemeral for --gui)")
+    parser.add_argument("--root", default=None, help="Root directory allowed for file browsing")
+    parser.add_argument("--python", default=None, help="Explicit remote Python interpreter for SSH targets")
+    parser.add_argument("--no-token", action="store_true", help="Disable session token (loopback only)")
+    parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
+    parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints")
+    parser.add_argument("--json-startup", action="store_true", help="Print GRATICULE_READY JSON line on startup")
     return parser
 
 
-def preprocess_args(argv: List[str]) -> List[str]:
-    """Preprocesses command line args to handle negative numbers in -T and -R flags."""
-    new_args: List[str] = []
-    i = 0
-    while i < len(argv):
-        arg = argv[i]
-        if arg in ("-T", "--range", "-R", "--region", "--extra-args", "--makecpt-args", "--coast-args", "--colorbar-args") and i + 1 < len(argv):
-            next_arg = argv[i + 1]
-            if next_arg.startswith("-"):
-                new_args.append(f"{arg}={next_arg}")
-                i += 2
-                continue
-        new_args.append(arg)
-        i += 1
-    return new_args
-
-
 def main(argv: Optional[List[str]] = None) -> int:
-    """CLI Entry Point."""
-    raw_argv = list(sys.argv[1:] if argv is None else argv)
-    if raw_argv and raw_argv[0] == "serve" and not os.path.exists("serve"):
-        from .web.server import run_serve_cli
-        return run_serve_cli(raw_argv[1:])
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "serve":
+        return run_serve_cli(raw[1:])
 
-    parser = build_parser()
-    clean_argv = preprocess_args(raw_argv)
-    args = parser.parse_args(clean_argv)
+    args = build_parser().parse_args(raw)
+    frontend = _choose_frontend(args)
+    spec = parse_targets(args.target, root_override=args.root)
 
-    info_only = bool(args.info or args.cdl)
-    headless = bool(args.output or info_only or args.script_only)
-    if not args.file:
-        if headless:
-            parser.error("Headless operations require at least one dataset.")
-        parser.print_help()
-        return 0
-    if not headless:
-        args.info = True
-        info_only = True
-    if len(args.file) > 1 and not info_only:
-        if not args.output or Path(args.output).suffix:
-            parser.error("For multiple datasets, --output must be a directory (for example --output results/).")
-        stems = [Path(f).stem for f in args.file]
-        if len(set(stems)) != len(stems):
-            parser.error("Batch inputs need distinct filenames to avoid output collisions.")
-        Path(args.output).mkdir(parents=True, exist_ok=True)
-
-    engine = None
-    failed = False
     try:
-        if not info_only:
-            engine = GMTEngine()
-        for path in args.file:
-            try:
-                meta = NetCDFMetadataReader.open(path)
-                if args.cdl:
-                    print(format_cdl(meta))
-                    continue
-                if args.info:
-                    print_dataset_info(meta)
-                    continue
-                options = copy(args)
-                if len(args.file) > 1:
-                    options.output = str(Path(args.output) / (Path(path).stem + (".sh" if args.script_only else ".png")))
-                failed = bool(run_headless_plot(options, meta, engine)) or failed
-            except (OSError, ValueError, RuntimeError) as exc:
-                print(f"Error for {path}: {exc}", file=sys.stderr)
-                failed = True
-    except RuntimeError as exc:
+        if spec.kind == "url":
+            if frontend == "gui":
+                handoff = write_gui_handoff(
+                    base_url=spec.base_url,
+                    token=spec.token,
+                    label=urlparse(spec.base_url).netloc,
+                    root_dir="",
+                    initial_files=[],
+                    is_remote=True,
+                )
+                open_in_gui(handoff)
+                return 0
+            if frontend == "web":
+                webbrowser.open(spec.web_url)
+                return 0
+            print(f"Server URL: {spec.web_url}")
+            return 0
+
+        if spec.kind == "ssh":
+            return _run_ssh_session(spec, args, frontend)
+
+        return _run_local_server(spec, args, frontend)
+    except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
-    finally:
-        if engine:
-            engine.close()
-    return 1 if failed else 0
 
 
 if __name__ == "__main__":

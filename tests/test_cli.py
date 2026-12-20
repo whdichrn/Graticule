@@ -1,76 +1,129 @@
-from pathlib import Path
+import json
+import os
+import socket
+import stat
 import subprocess
 import sys
+import time
 
 import numpy as np
-import pytest
 
-from graticule.cli import (
-    build_parser,
-    format_cdl,
-    parse_range_string,
-    parse_region_string,
-    parse_slice_string,
-    preprocess_args,
-)
-from graticule.backend.nc_reader import NetCDFMetadataReader
+from graticule.backend.nc_reader import NetCDFMetadataReader, format_cdl
+from graticule.cli import parse_targets, write_gui_handoff
+from graticule.web.server import pick_available_port
 
 
-def test_negative_ranges_and_module_args_are_accepted():
-    args = build_parser().parse_args(
-        preprocess_args(["a.nc", "-T", "-50/50", "-R", "-180/180/-80/80", "--extra-args", "-BWSen -t20", "-Z"])
+def test_parse_targets_local_ssh_and_url(tmp_path):
+    nc_file = tmp_path / "sample.nc"
+    nc_file.write_bytes(b"")
+    subdir = tmp_path / "sub"
+    subdir.mkdir()
+
+    # Empty defaults to cwd
+    empty = parse_targets([])
+    assert empty.kind == "local"
+    assert empty.root_dir == os.path.abspath(os.getcwd())
+
+    # Local file & directory
+    local_file = parse_targets([str(nc_file)])
+    assert local_file.kind == "local"
+    assert local_file.root_dir == str(tmp_path)
+    assert local_file.initial_files == [str(nc_file)]
+
+    local_dir = parse_targets([str(subdir)])
+    assert local_dir.kind == "local"
+    assert local_dir.root_dir == str(subdir)
+    assert local_dir.initial_files == []
+
+    # SSH forms: `ssh host:/path`, shorthand `host:/path`, `ssh://host/path`, and file target
+    s1 = parse_targets(["ssh", "user@cluster:/data/models"])
+    assert s1.kind == "ssh" and s1.ssh_host == "user@cluster" and s1.remote_path == "/data/models"
+    assert s1.initial_files == []
+
+    s2 = parse_targets(["cluster:~/data/grid.nc"])
+    assert s2.kind == "ssh" and s2.ssh_host == "cluster" and s2.remote_path == "~/data"
+    assert s2.initial_files == ["~/data/grid.nc"]
+
+    s3 = parse_targets(["ssh://user@cluster/data/models"])
+    assert s3.kind == "ssh" and s3.ssh_host == "user@cluster" and s3.remote_path == "/data/models"
+
+    # Existing server URL
+    u = parse_targets(["http://127.0.0.1:9123/?token=secret123"])
+    assert u.kind == "url"
+    assert u.base_url == "http://127.0.0.1:9123"
+    assert u.token == "secret123"
+    assert u.web_url == "http://127.0.0.1:9123/?token=secret123"
+
+
+def test_pick_available_port_falls_back_when_busy():
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        busy_port = blocker.getsockname()[1]
+        assert pick_available_port("127.0.0.1", busy_port) == 0
+
+
+def test_write_gui_handoff_permissions_and_schema(tmp_path):
+    path = write_gui_handoff(
+        base_url="http://127.0.0.1:8765",
+        token="tok",
+        label="cluster:/data",
+        root_dir="/data",
+        initial_files=["/data/a.nc"],
+        is_remote=True,
     )
-    assert args.range == "-50/50" and args.extra_args == "-BWSen -t20"
-    assert args.continuous is True
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        assert mode == 0o600
+        with open(path, encoding="utf-8") as stream:
+            payload = json.load(stream)
+        assert payload == {
+            "base_url": "http://127.0.0.1:8765",
+            "token": "tok",
+            "label": "cluster:/data",
+            "root_dir": "/data",
+            "initial_files": ["/data/a.nc"],
+            "is_remote": True,
+        }
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
 
 
-@pytest.mark.parametrize(
-    "fn,value",
-    [
-        (parse_region_string, "1/0/0/1"),
-        (parse_range_string, "1/1"),
-        (parse_range_string, "nan/3"),
-        (parse_slice_string, "time"),
-        (parse_slice_string, "time=1,time=2"),
-    ],
-)
-def test_invalid_inputs(fn, value):
-    with pytest.raises(ValueError):
-        fn(value)
+def test_cli_serve_flag_and_alias(tmp_path):
+    for cmd_args in (
+        ["--serve", "--host", "127.0.0.1", "--port", "0", "--root", str(tmp_path), "--idle-timeout", "0.6", "--json-startup"],
+        ["serve", "--host", "127.0.0.1", "--port", "0", "--root", str(tmp_path), "--idle-timeout", "0.6", "--json-startup"],
+    ):
+        proc = subprocess.Popen(
+            [sys.executable, "-B", "-m", "graticule", *cmd_args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            line = proc.stdout.readline().strip()
+            assert line.startswith("GRATICULE_READY "), f"{cmd_args}: {line!r} err={proc.stderr.read()}"
+            ready = json.loads(line[len("GRATICULE_READY "):])
+            assert ready["port"] > 0 and ready["token"]
+            t0 = time.monotonic()
+            proc.wait(timeout=5)
+            assert proc.returncode == 0
+            assert (time.monotonic() - t0) < 5.0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=3)
 
 
-def test_cli_batch_and_script_execute(engine, grids, tmp_path):
-    output = tmp_path / "batch"
-    cmd = [sys.executable, "-B", "-m", "graticule.cli", *[str(g) for g in grids], "-o", str(output), "--no-coast", "--dpi", "72"]
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
-    assert res.returncode == 0, res.stderr
-    assert len(list(output.glob("*.png"))) == 2
-    path = tmp_path / "plot.sh"
-    res = subprocess.run(
-        [sys.executable, "-B", "-m", "graticule.cli", str(grids[0]), "-s", "-o", str(path), "--no-coast"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert res.returncode == 0, res.stderr
-    assert "begin" in path.read_text() and ".sh " not in path.read_text()
-    res = subprocess.run(
-        [sys.executable, "-B", "-m", "graticule.cli", str(grids[1]), "-o", str(tmp_path / "bad.png"), "--slice", "time=99"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert res.returncode == 1 and "Traceback" not in res.stderr and "outside" in res.stderr
-
-
-def test_cli_cdl_categorical_and_serve_help(engine, tmp_path):
+def test_format_cdl_in_nc_reader(tmp_path):
     import netCDF4
 
     nc_path = tmp_path / "flags.nc"
-    lon = np.linspace(-180.0, 180.0, 37)
-    lat = np.linspace(-90.0, 90.0, 19)
+    lon = np.linspace(-180.0, 180.0, 13)
+    lat = np.linspace(-90.0, 90.0, 7)
     flags = np.array([0, 10, 40], dtype=np.int16)
-    data = np.tile(flags, (19, 13))[:, :37]
+    data = np.tile(flags, (7, 5))[:, :13]
 
     with netCDF4.Dataset(nc_path, "w", format="NETCDF4") as ds:
         ds.title = "Flag Sample"
@@ -93,35 +146,3 @@ def test_cli_cdl_categorical_and_serve_help(engine, tmp_path):
     assert "netcdf flags {" in cdl
     assert "tid:flag_meanings" in cdl
     assert ':title = "Flag Sample" ;' in cdl
-
-    res_cdl = subprocess.run(
-        [sys.executable, "-B", "-m", "graticule.cli", str(nc_path), "--cdl"],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert res_cdl.returncode == 0, res_cdl.stderr
-    assert "netcdf flags {" in res_cdl.stdout
-
-    out_png = tmp_path / "tid.png"
-    res_cat = subprocess.run(
-        [
-            sys.executable, "-B", "-m", "graticule.cli",
-            str(nc_path), "-v", "tid", "--categorical", "--border-mode", "gmt_global",
-            "--no-coast", "--dpi", "72", "-o", str(out_png),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=45,
-    )
-    assert res_cat.returncode == 0, res_cat.stderr
-    assert out_png.is_file() and out_png.stat().st_size > 1000
-
-    res_serve = subprocess.run(
-        [sys.executable, "-B", "-m", "graticule.cli", "serve", "--help"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-    )
-    assert res_serve.returncode == 0
-    assert "--root" in res_serve.stdout and "--port" in res_serve.stdout
