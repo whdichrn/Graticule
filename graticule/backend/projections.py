@@ -204,6 +204,123 @@ def get_recommended_projections(
     ]
 
 
+def clean_float(value: float, span: float = 0.0) -> float:
+    """Trim floating-point binary noise (e.g. 9.999999999999998 -> 10.0) without losing precision."""
+    if not math.isfinite(value):
+        return value
+    abs_span = abs(span)
+    if abs(value) < max(1e-12, abs_span * 1e-9):
+        return 0.0
+    tol = min(1e-4, max(1e-9, abs_span * 2e-7)) if abs_span > 0 else 1e-9
+    for decimals in range(7):
+        cand = round(value, decimals)
+        if abs(value - cand) <= tol:
+            return 0.0 if cand == 0 else float(cand)
+    cand = round(value, 10)
+    return 0.0 if cand == 0 else float(cand)
+
+
+def clean_extent_region(
+    region: Tuple[float, float, float, float],
+    *,
+    is_geographic: bool = True,
+    dx: float = 0.0,
+    dy: float = 0.0,
+) -> Tuple[float, float, float, float]:
+    """Losslessly clean natural dataset extents and snap pixel-registered global grids to standard bounds."""
+    w, e, s, n = (float(region[0]), float(region[1]), float(region[2]), float(region[3]))
+    span_x = abs(e - w)
+    span_y = abs(n - s)
+    w = clean_float(w, span_x)
+    e = clean_float(e, span_x)
+    s = clean_float(s, span_y)
+    n = clean_float(n, span_y)
+    if is_geographic:
+        snap_x = min(2.0, max(0.6 * abs(dx), 1e-5))
+        snap_y = min(2.0, max(0.6 * abs(dy), 1e-5))
+        if abs(w - (-180.0)) <= snap_x and abs(e - 180.0) <= snap_x:
+            w, e = -180.0, 180.0
+        elif abs(w - 0.0) <= snap_x and abs(e - 360.0) <= snap_x:
+            w, e = 0.0, 360.0
+        if abs(s - (-90.0)) <= snap_y:
+            s = -90.0
+        if abs(n - 90.0) <= snap_y:
+            n = 90.0
+    return (w, e, s, n)
+
+
+def _nice_step(span: float, is_geographic: bool) -> float:
+    if not math.isfinite(span) or span <= 0:
+        return 1.0
+    if is_geographic:
+        if span >= 40.0:
+            return 1.0
+        if span >= 10.0:
+            return 0.5
+        if span >= 2.0:
+            return 0.1
+        if span >= 0.2:
+            return 0.01
+    target = span / 25.0
+    exp = math.floor(math.log10(target))
+    base = 10.0 ** exp
+    for mult in (1.0, 2.0, 5.0, 10.0):
+        step = mult * base
+        if step >= target:
+            return step
+    return 10.0 * base
+
+
+def snap_selection_region(
+    region: Tuple[float, float, float, float],
+    *,
+    is_geographic: bool = True,
+    exact: bool = False,
+) -> Tuple[float, float, float, float]:
+    """Snap a box-selected region outward to readable bounds unless exact=True."""
+    w, e, s, n = (float(region[0]), float(region[1]), float(region[2]), float(region[3]))
+    span_x = abs(e - w)
+    span_y = abs(n - s)
+    cleaned = (
+        clean_float(w, span_x),
+        clean_float(e, span_x),
+        clean_float(s, span_y),
+        clean_float(n, span_y),
+    )
+    if exact:
+        return cleaned
+
+    step_x = _nice_step(span_x, is_geographic)
+    step_y = _nice_step(span_y, is_geographic)
+
+    def _snap_out(lo: float, hi: float, step: float) -> Tuple[float, float]:
+        eps = step * 1e-9
+        lo_s = math.floor((lo + eps) / step) * step
+        hi_s = math.ceil((hi - eps) / step) * step
+        dec = max(0, -math.floor(math.log10(step)) + 1)
+        span = hi - lo
+        return (
+            clean_float(round(lo_s, dec), span),
+            clean_float(round(hi_s, dec), span),
+        )
+
+    w_out, e_out = _snap_out(w, e, step_x)
+    s_out, n_out = _snap_out(s, n, step_y)
+    if is_geographic:
+        s_out = max(-90.0, s_out)
+        n_out = min(90.0, n_out)
+        if span_x <= 360.0 and (e_out - w_out) > 360.0:
+            if w < 0 and e <= 180.5:
+                w_out, e_out = -180.0, 180.0
+            elif w >= -0.5 and e <= 360.5:
+                w_out, e_out = 0.0, 360.0
+            else:
+                e_out = clean_float(w_out + 360.0, 360.0)
+    if e_out <= w_out or n_out <= s_out:
+        return cleaned
+    return (w_out, e_out, s_out, n_out)
+
+
 def compute_selection_region(
     inverse_project_points: Callable[..., np.ndarray],
     u0: float,
@@ -214,6 +331,7 @@ def compute_selection_region(
     projection: str,
     dims_cm: Tuple[float, float],
     gmt_conf: str = "",
+    exact: bool = False,
 ) -> Optional[Tuple[float, float, float, float]]:
     """Sample the selected normalized area, including interior, so curved edges and poles count."""
     if not region or u1 <= u0 or v1 <= v0:
@@ -228,7 +346,8 @@ def compute_selection_region(
         return None
     lo, hi = coords.min(axis=0), coords.max(axis=0)
     w, e, s, n = region
-    if not projection.startswith(("X", "x")):
+    is_geo = not projection.startswith(("X", "x"))
+    if is_geo:
         if hi[1] > 89.999 or lo[1] < -89.999:
             lo[0], hi[0] = w, e
         elif hi[0] - lo[0] > 180:
@@ -246,4 +365,8 @@ def compute_selection_region(
                 hi[0] += shift
     if hi[0] - lo[0] < 1e-8 or hi[1] - lo[1] < 1e-8:
         return None
-    return float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1])
+    return snap_selection_region(
+        (float(lo[0]), float(hi[0]), float(lo[1]), float(hi[1])),
+        is_geographic=is_geo,
+        exact=exact,
+    )

@@ -32,7 +32,7 @@ struct MapCanvasView: NSViewRepresentable {
     let actualSizeRequestToken: Int
     let onHoverCoordinate: @MainActor (HoverPosition?) -> Void
     let onZoomChanged: @MainActor (Double) -> Void
-    let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewWorkspace: Bool) -> Void
+    let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewWorkspace: Bool, _ exact: Bool) -> Void
     var onCopyImage: @MainActor () -> Void = {}
 
     func makeNSView(context: Context) -> MapCanvasNSView {
@@ -104,7 +104,7 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
 
     var onHoverCoordinate: (HoverPosition?) -> Void = { _ in }
     var onZoomChanged: (Double) -> Void = { _ in }
-    var onBoxSelected: (Double, Double, Double, Double, Bool) -> Void = { _, _, _, _, _ in }
+    var onBoxSelected: (Double, Double, Double, Double, Bool, Bool) -> Void = { _, _, _, _, _, _ in }
 
     var hoverGrid: HoverGrid?
     var mapBbox: [Double]?
@@ -125,6 +125,7 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
     private var boxStartPoint: CGPoint = .zero
     private var boxCurrentPoint: CGPoint = .zero
     private var boxSelectionForceNewWorkspace = false
+    private var boxSelectionExact = false
 
     private var lastFitToken: Int = 0
     private var lastActualToken: Int = 0
@@ -270,8 +271,8 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
         selection.isHidden = !isBoxSelecting || rect.width < 2 || rect.height < 2
         if !selection.isHidden {
             selection.frame = rect
-            let accent = NSColor.controlAccentColor
-            selection.backgroundColor = accent.withAlphaComponent(0.18).cgColor
+            let accent = boxSelectionExact ? NSColor.systemOrange : NSColor.controlAccentColor
+            selection.backgroundColor = accent.withAlphaComponent(boxSelectionExact ? 0.14 : 0.18).cgColor
             selection.borderColor = accent.withAlphaComponent(0.9).cgColor
         }
     }
@@ -335,13 +336,15 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
         let pt = convert(event.locationInWindow, from: nil)
         let isShift = event.modifierFlags.contains(.shift)
         let isOption = event.modifierFlags.contains(.option)
-        let shouldBoxSelect = (interactionMode == .select || isShift || isOption) && cgImage != nil
+        let isCommand = event.modifierFlags.contains(.command)
+        let shouldBoxSelect = (interactionMode == .select || isShift || isCommand) && cgImage != nil
 
         if shouldBoxSelect {
             isBoxSelecting = true
             boxStartPoint = pt
             boxCurrentPoint = pt
-            boxSelectionForceNewWorkspace = isOption
+            boxSelectionForceNewWorkspace = isCommand
+            boxSelectionExact = isOption
             needsDisplay = true
             return
         }
@@ -360,6 +363,8 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
         let pt = convert(event.locationInWindow, from: nil)
         if isBoxSelecting {
             boxCurrentPoint = pt
+            boxSelectionForceNewWorkspace = event.modifierFlags.contains(.command)
+            boxSelectionExact = event.modifierFlags.contains(.option)
             needsDisplay = true
             return
         }
@@ -376,6 +381,8 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
         let pt = convert(event.locationInWindow, from: nil)
         if isBoxSelecting {
             boxCurrentPoint = pt
+            boxSelectionForceNewWorkspace = event.modifierFlags.contains(.command)
+            boxSelectionExact = event.modifierFlags.contains(.option)
             let rect = currentSelectionRect()
             isBoxSelecting = false
             needsDisplay = true
@@ -400,7 +407,7 @@ final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
                 let v1 = 1.0 - (cy1 - top) / frameH
                 let v0 = 1.0 - (cy2 - top) / frameH
                 if u1 > u0, v1 > v0 {
-                    onBoxSelected(u0, v0, u1, v1, boxSelectionForceNewWorkspace)
+                    onBoxSelected(u0, v0, u1, v1, boxSelectionForceNewWorkspace, boxSelectionExact)
                 }
             }
             return

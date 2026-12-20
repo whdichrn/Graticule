@@ -12,6 +12,7 @@ import xarray as xr
 import numpy as np
 
 from .npz_cache import NETCDF_LOCK, resolve_nc_path
+from .projections import clean_extent_region, clean_float
 
 
 @dataclass
@@ -170,16 +171,22 @@ class NetCDFMetadataReader:
             x_dim, y_dim, slice_dims = cls._identify_axes(dims, ds)
             x_range = None
             y_range = None
+            dx = 0.0
+            dy = 0.0
 
             if x_dim and x_dim in ds.coords:
                 x_vals = ds.coords[x_dim].values
                 if len(x_vals) > 0 and np.issubdtype(x_vals.dtype, np.number):
                     x_range = (float(np.nanmin(x_vals)), float(np.nanmax(x_vals)))
+                    if x_vals.ndim == 1 and len(x_vals) >= 2:
+                        dx = abs(float(x_vals[1] - x_vals[0]))
 
             if y_dim and y_dim in ds.coords:
                 y_vals = ds.coords[y_dim].values
                 if len(y_vals) > 0 and np.issubdtype(y_vals.dtype, np.number):
                     y_range = (float(np.nanmin(y_vals)), float(np.nanmax(y_vals)))
+                    if y_vals.ndim == 1 and len(y_vals) >= 2:
+                        dy = abs(float(y_vals[1] - y_vals[0]))
 
             unsupported_reason = ""
             if is_2d_plotable:
@@ -214,6 +221,22 @@ class NetCDFMetadataReader:
                 x_range = (0.0, float(dimensions[x_dim]-1))
             if y_dim and y_range is None and dimensions[y_dim] > 1:
                 y_range = (0.0, float(dimensions[y_dim]-1))
+            if x_range is not None and y_range is not None:
+                cw, ce, cs, cn = clean_extent_region(
+                    (*x_range, *y_range),
+                    is_geographic=is_geographic,
+                    dx=dx,
+                    dy=dy,
+                )
+                x_range = (cw, ce)
+                y_range = (cs, cn)
+            else:
+                if x_range is not None:
+                    sx = abs(x_range[1] - x_range[0])
+                    x_range = (clean_float(x_range[0], sx), clean_float(x_range[1], sx))
+                if y_range is not None:
+                    sy = abs(y_range[1] - y_range[0])
+                    y_range = (clean_float(y_range[0], sy), clean_float(y_range[1], sy))
 
             # Check for explicit valid_range or actual_range in attributes
             v_range = None

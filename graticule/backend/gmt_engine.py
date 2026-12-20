@@ -597,9 +597,10 @@ class GMTEngine:
         projection: str,
         dims_cm: Tuple[float, float],
         gmt_conf: str = "",
+        exact: bool = False,
     ) -> Optional[Tuple[float, float, float, float]]:
         return projections.compute_selection_region(
-            self.inverse_project_points, u0, v0, u1, v1, region, projection, dims_cm, gmt_conf
+            self.inverse_project_points, u0, v0, u1, v1, region, projection, dims_cm, gmt_conf, exact=exact
         )
 
     def _get_or_create_preview_grid(
@@ -643,7 +644,12 @@ class GMTEngine:
             config.region = (*track.x_range, *track.y_range)
         if config.region is None:
             info = self.get_grid_info(config.grid_spec, scan=False)
-            config.region = tuple(info[k] for k in ("x_min", "x_max", "y_min", "y_max"))
+            config.region = projections.clean_extent_region(
+                tuple(info[k] for k in ("x_min", "x_max", "y_min", "y_max")),
+                is_geographic=config.is_geographic,
+                dx=float(info.get("dx", 0.0)),
+                dy=float(info.get("dy", 0.0)),
+            )
         if config.projection_mode == "auto":
             config.projection = self.get_recommended_projections(
                 config.region, config.variable_name, {"description": config.variable_description},

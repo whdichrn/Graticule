@@ -613,7 +613,8 @@ actor RPCClient {
         region: [Double],
         projection: String,
         dimsCm: [Double],
-        gmtConf: String = ""
+        gmtConf: String = "",
+        exact: Bool = false
     ) async throws -> [Double]? {
         struct Wrapper: Decodable {
             let region: [Double]?
@@ -626,7 +627,8 @@ actor RPCClient {
             "region": region,
             "projection": projection,
             "dims_cm": dimsCm,
-            "gmt_conf": gmtConf
+            "gmt_conf": gmtConf,
+            "exact": exact
         ]
         let wrapped: Wrapper = try await postJSON(path: "/api/selection_region", params: params)
         return wrapped.region

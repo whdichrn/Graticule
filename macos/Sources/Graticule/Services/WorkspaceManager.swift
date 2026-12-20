@@ -1523,7 +1523,8 @@ final class WorkspaceManager: ObservableObject {
         v0: Double,
         u1: Double,
         v1: Double,
-        forceNewWorkspace: Bool
+        forceNewWorkspace: Bool,
+        exact: Bool = false
     ) async {
         let source = session(for: sessionID)
         guard let render = source.currentRender,
@@ -1541,7 +1542,8 @@ final class WorkspaceManager: ObservableObject {
                 region: region,
                 projection: render.resolvedConfig.projection,
                 dimsCm: dims,
-                gmtConf: render.resolvedConfig.gmtConf
+                gmtConf: render.resolvedConfig.gmtConf,
+                exact: exact
             )
             guard let selected else {
                 source.statusText = "Selection contains no valid map area."

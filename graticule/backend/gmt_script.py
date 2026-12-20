@@ -8,11 +8,17 @@ import shlex
 
 from .cn_borders import find_cn_border_file
 from .plot_config import PlotConfig, _is_track_spec, parse_gmt_conf
-from .projections import INTERRUPTED_OCEAN_SECTORS
+from .projections import INTERRUPTED_OCEAN_SECTORS, clean_float
 
 
 def region_flag(region):
-    return f"-R{region[0]:.15g}/{region[1]:.15g}/{region[2]:.15g}/{region[3]:.15g}"
+    span_x = abs(float(region[1]) - float(region[0]))
+    span_y = abs(float(region[3]) - float(region[2]))
+    w = clean_float(float(region[0]), span_x)
+    e = clean_float(float(region[1]), span_x)
+    s = clean_float(float(region[2]), span_y)
+    n = clean_float(float(region[3]), span_y)
+    return f"-R{w:.12g}/{e:.12g}/{s:.12g}/{n:.12g}"
 
 
 def ps_escape(text):

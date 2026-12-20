@@ -70,10 +70,10 @@ struct WorkspaceWindowView: View {
                 Picker("Mode", selection: $session.interactionMode) {
                     Image(systemName: "hand.raised")
                         .tag(InteractionMode.pan)
-                        .help("Pan Mode (drag to move, Shift-drag to box-select)")
+                        .help("Pan Mode (drag to move, Shift-drag to box-select, hold Option for exact bounds)")
                     Image(systemName: "rectangle.dashed")
                         .tag(InteractionMode.select)
-                        .help("Select a region. Hold Option to open it in a new \(WorkspaceDestination.preferred.noun).")
+                        .help("Select a region (snaps outward). Hold Option for exact bounds, Command to open in a new \(WorkspaceDestination.preferred.noun).")
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 78)

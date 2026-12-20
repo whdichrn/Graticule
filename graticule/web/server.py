@@ -4,6 +4,7 @@ import argparse
 from collections import OrderedDict
 import getpass
 import hmac
+import io
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -320,15 +321,45 @@ class GraticuleWebServer:
                         if not preview_path or not os.path.isfile(preview_path):
                             self._send_error_json(404, "Preview not found or expired.")
                             return
-                        ext = os.path.splitext(preview_path)[1].lower() or ".png"
-                        ctype, _ = mimetypes.guess_type(preview_path)
+                        src_ext = os.path.splitext(preview_path)[1].lower() or ".png"
+                        req_fmt = query.get("format", [""])[0].strip().lower()
+                        if req_fmt == "jpeg":
+                            req_fmt = "jpg"
+                        elif req_fmt == "tiff":
+                            req_fmt = "tif"
                         headers: List[Tuple[str, str]] = []
+                        if req_fmt in ("jpg", "tif") and src_ext != f".{req_fmt}":
+                            try:
+                                from PIL import Image
+                            except ImportError:
+                                self._send_error_json(400, "Quick JPEG/TIFF export requires Pillow on the server.")
+                                return
+                            buf = io.BytesIO()
+                            with Image.open(preview_path) as im:
+                                if req_fmt == "jpg":
+                                    if im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info):
+                                        rgba = im.convert("RGBA")
+                                        bg = Image.new("RGB", rgba.size, (255, 255, 255))
+                                        bg.paste(rgba, mask=rgba.split()[-1])
+                                        bg.save(buf, format="JPEG", quality=92)
+                                    else:
+                                        im.convert("RGB").save(buf, format="JPEG", quality=92)
+                                    out_ext, ctype = ".jpg", "image/jpeg"
+                                else:
+                                    im.save(buf, format="TIFF", compression="tiff_deflate")
+                                    out_ext, ctype = ".tif", "image/tiff"
+                            payload = buf.getvalue()
+                        else:
+                            out_ext = src_ext
+                            ctype, _ = mimetypes.guess_type(preview_path)
+                            ctype = ctype or "image/png"
+                            payload = Path(preview_path).read_bytes()
                         if query.get("download", ["0"])[0] == "1":
-                            dl_name = _sanitize_filename(query.get("name", [f"map{ext}"])[0], "map")
-                            if not dl_name.lower().endswith(ext):
-                                dl_name += ext
+                            raw_name = query.get("name", [f"map{out_ext}"])[0]
+                            stem = os.path.splitext(raw_name)[0]
+                            dl_name = _sanitize_filename(stem, "map") + out_ext
                             headers.append(("Content-Disposition", f'attachment; filename="{dl_name}"'))
-                        self._send_bytes(200, Path(preview_path).read_bytes(), ctype or "image/png", extra_headers=headers)
+                        self._send_bytes(200, payload, ctype, extra_headers=headers)
                         return
 
                     self._send_error_json(404, "Unknown endpoint.")

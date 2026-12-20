@@ -92,6 +92,11 @@ final class GraticuleTests: XCTestCase {
         stack.push(alt)
         XCTAssertEqual(stack.entries.map(\.label), ["Full Grid", "Atlantic"])
         XCTAssertFalse(stack.canGoForward)
+
+        // Clean region labels omit trailing .0 and preserve needed decimals
+        XCTAssertEqual(RegionEntry.formatRegionLabel([112.0, 135.0, 18.0, 40.0], isGeographic: true), "112°–135°, 18°–40°")
+        XCTAssertEqual(RegionEntry.formatRegionLabel([112.5, 134.25, 18.0, 39.5], isGeographic: true), "112.5°–134.25°, 18°–39.5°")
+        XCTAssertEqual(RegionEntry.formatRegionLabel([0.0, 10.0, -5.5, 20.0], isGeographic: false), "X 0–10, Y -5.5–20")
     }
 
     @MainActor
@@ -332,7 +337,7 @@ final class GraticuleTests: XCTestCase {
                 eventNumber: 1, clickCount: 1, pressure: 1))
         }
         var box: [Double] = []
-        canvas.onBoxSelected = { x0, y0, x1, y1, _ in box = [x0, y0, x1, y1] }
+        canvas.onBoxSelected = { x0, y0, x1, y1, _, _ in box = [x0, y0, x1, y1] }
         canvas.setInteractionMode(.select)
         canvas.mouseDown(with: try mouse(.leftMouseDown, 66, 66))
         canvas.mouseDragged(with: try mouse(.leftMouseDragged, 166, 116))

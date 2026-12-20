@@ -449,6 +449,7 @@ class GraticuleService:
             str(params["projection"]),
             tuple(float(x) for x in dims_cm),
             str(params.get("gmt_conf") or ""),
+            exact=bool(params.get("exact", False)),
         )
         return {"region": list(selected) if selected is not None else None}
 

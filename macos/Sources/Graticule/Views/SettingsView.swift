@@ -61,7 +61,7 @@ struct SettingsView: View {
                     Text(WorkspaceDestination.preferred.newTitle).tag(true)
                 }
                 .pickerStyle(.segmented)
-                Text("Hold Option while dragging to open the region in a new \(WorkspaceDestination.preferred.noun).")
+                Text("Hold Command while dragging to open the region in a new \(WorkspaceDestination.preferred.noun). Hold Option while dragging for exact unsnapped bounds.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

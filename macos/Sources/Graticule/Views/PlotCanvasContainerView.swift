@@ -51,7 +51,7 @@ struct PlotCanvasContainerView: View {
                                 session.readout.zoomScale = scale
                             }
                         },
-                        onBoxSelected: { u0, v0, u1, v1, forceNewWorkspace in
+                        onBoxSelected: { u0, v0, u1, v1, forceNewWorkspace, exact in
                             Task {
                                 await workspace.handleBoxSelection(
                                     inSession: session.id,
@@ -59,7 +59,8 @@ struct PlotCanvasContainerView: View {
                                     v0: v0,
                                     u1: u1,
                                     v1: v1,
-                                    forceNewWorkspace: forceNewWorkspace
+                                    forceNewWorkspace: forceNewWorkspace,
+                                    exact: exact
                                 )
                             }
                         },

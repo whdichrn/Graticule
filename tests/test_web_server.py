@@ -109,9 +109,59 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert "attachment;" in exp_resp.headers.get("Content-Disposition", "")
         assert exp_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
 
-        # Static assets served without external dependencies
-        assert b"/api/render" in _req(f"{base}/static/app.js").read()
+        # Static assets served without external dependencies & expose full parity hooks
+        app_js = _req(f"{base}/static/app.js").read()
+        assert b"/api/render" in app_js
+        assert b"/api/parse_script" in app_js
+        assert b"/api/run_script" in app_js
+        assert b"/api/install_cn_border" in app_js
+        assert b"/api/shutdown" in app_js
+        assert b"exact" in app_js
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
+
+        # Quick preview transcoding (JPEG & TIFF)
+        jpg_resp = _req(f"{base}{res['image_url']}?download=1&format=jpg&name=field.jpg", headers=tok_hdr)
+        assert jpg_resp.headers.get("Content-Type") == "image/jpeg"
+        assert jpg_resp.read()[:2] == b"\xff\xd8"
+        tif_resp = _req(f"{base}{res['image_url']}?download=1&format=tif&name=field.tif", headers=tok_hdr)
+        assert tif_resp.headers.get("Content-Type") == "image/tiff"
+        assert tif_resp.read()[:4] in (b"II*\x00", b"MM\x00*")
+
+        # selection_region honors exact=False (outward snap) vs exact=True (raw)
+        sel_snap = json.loads(
+            _req(
+                f"{base}/api/selection_region",
+                method="POST",
+                data={
+                    "u0": 0.137, "v0": 0.214, "u1": 0.613, "v1": 0.786,
+                    "region": [0.0, 360.0, -90.0, 90.0],
+                    "projection": "Q16c",
+                    "dims_cm": res["dims_cm"],
+                    "exact": False,
+                },
+                headers=tok_hdr,
+            ).read().decode("utf-8")
+        )
+        sel_exact = json.loads(
+            _req(
+                f"{base}/api/selection_region",
+                method="POST",
+                data={
+                    "u0": 0.137, "v0": 0.214, "u1": 0.613, "v1": 0.786,
+                    "region": [0.0, 360.0, -90.0, 90.0],
+                    "projection": "Q16c",
+                    "dims_cm": res["dims_cm"],
+                    "exact": True,
+                },
+                headers=tok_hdr,
+            ).read().decode("utf-8")
+        )
+        r_snap = sel_snap["result"]["region"]
+        r_exact = sel_exact["result"]["region"]
+        assert r_snap[0] <= r_exact[0] and r_snap[1] >= r_exact[1]
+        assert r_snap[2] <= r_exact[2] and r_snap[3] >= r_exact[3]
+        assert all(val == round(val) for val in r_snap)
+        assert any(val != round(val) for val in r_exact)
 
         # Bootstrap exposes python, gs_bin, palette_stops, and slurm metadata
         assert boot["result"]["python"]

@@ -30,12 +30,34 @@ struct RegionEntry: Identifiable, Sendable, Equatable {
         self.cacheStyleSignature = cacheStyleSignature
     }
 
+    static func formatRegionNumber(_ value: Double, maxDecimals: Int = 4) -> String {
+        guard value.isFinite else { return String(value) }
+        let factor = pow(10.0, Double(maxDecimals))
+        let rounded = (value * factor).rounded() / factor
+        let cleaned = abs(rounded) < 1e-12 ? 0.0 : rounded
+        if abs(cleaned - cleaned.rounded()) < 1e-9 {
+            return String(format: "%.0f", cleaned)
+        }
+        var text = String(format: "%.\(maxDecimals)f", cleaned)
+        while text.contains(".") && text.hasSuffix("0") { text.removeLast() }
+        if text.hasSuffix(".") { text.removeLast() }
+        return text == "-0" ? "0" : text
+    }
+
     static func formatRegionLabel(_ region: [Double], isGeographic: Bool = true) -> String {
         guard region.count == 4 else { return "Region" }
         if isGeographic {
-            return String(format: "%.1f°–%.1f°, %.1f°–%.1f°", region[0], region[1], region[2], region[3])
+            let w = formatRegionNumber(region[0], maxDecimals: 3)
+            let e = formatRegionNumber(region[1], maxDecimals: 3)
+            let s = formatRegionNumber(region[2], maxDecimals: 3)
+            let n = formatRegionNumber(region[3], maxDecimals: 3)
+            return "\(w)°–\(e)°, \(s)°–\(n)°"
         }
-        return String(format: "X %.4g–%.4g, Y %.4g–%.4g", region[0], region[1], region[2], region[3])
+        let w = formatRegionNumber(region[0], maxDecimals: 4)
+        let e = formatRegionNumber(region[1], maxDecimals: 4)
+        let s = formatRegionNumber(region[2], maxDecimals: 4)
+        let n = formatRegionNumber(region[3], maxDecimals: 4)
+        return "X \(w)–\(e), Y \(s)–\(n)"
     }
 }
 
