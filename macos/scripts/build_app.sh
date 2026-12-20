@@ -24,10 +24,32 @@ done
 detect_python() {
     if [[ -n "${GRATICULE_PYTHON:-}" && -x "${GRATICULE_PYTHON}" ]]; then
         echo "$GRATICULE_PYTHON"
-    elif [[ -n "${GMT_PANOPLY_PYTHON:-}" && -x "${GMT_PANOPLY_PYTHON}" ]]; then
+        return
+    fi
+    if [[ -n "${GMT_PANOPLY_PYTHON:-}" && -x "${GMT_PANOPLY_PYTHON}" ]]; then
         echo "$GMT_PANOPLY_PYTHON"
-    elif [[ -x "$HOME/micromamba/envs/dev/bin/python" ]]; then
-        echo "$HOME/micromamba/envs/dev/bin/python"
+        return
+    fi
+    local best_any=""
+    for root in \
+        "$HOME/micromamba/envs" \
+        "$HOME/miniforge3/envs" \
+        "$HOME/miniconda3/envs" \
+        "$HOME/anaconda3/envs" \
+        "$HOME/mambaforge/envs"
+    do
+        [[ -d "$root" ]] || continue
+        for py in "$root"/*/bin/python; do
+            [[ -x "$py" ]] || continue
+            if [[ -x "$(dirname "$py")/gmt" ]]; then
+                echo "$py"
+                return
+            fi
+            [[ -z "$best_any" ]] && best_any="$py"
+        done
+    done
+    if [[ -n "$best_any" ]]; then
+        echo "$best_any"
     elif [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
         echo "$REPO_ROOT/.venv/bin/python"
     else
@@ -99,6 +121,11 @@ xcrun strip -S "$APP_BUNDLE/Contents/MacOS/Graticule"
 # Bundle Python backend inside the .app so portable releases run without cloning the repo
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
     "$REPO_ROOT/graticule/" "$APP_BUNDLE/Contents/Resources/backend/graticule/"
+
+# Bundle the `graticule` CLI launcher script inside the app bundle
+mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
+cp "$MACOS_DIR/Resources/graticule-cli.sh" "$APP_BUNDLE/Contents/Resources/bin/graticule"
+chmod 755 "$APP_BUNDLE/Contents/Resources/bin/graticule"
 
 ICON_BUNDLE="$MACOS_DIR/Resources/Graticule.icon"
 ICTOOL_BIN="/Applications/Xcode.app/Contents/Applications/Icon Composer.app/Contents/Executables/ictool"

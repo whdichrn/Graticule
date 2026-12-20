@@ -980,6 +980,29 @@ final class GraticuleTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
+    func testCommandLineInstallerSymlinkLifecycle() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graticule_cli_install_\(UUID().uuidString)", isDirectory: true)
+        let fakeAppBin = dir.appendingPathComponent("Graticule.app/Contents/Resources/bin", isDirectory: true)
+        let binDir = dir.appendingPathComponent("bin", isDirectory: true)
+        try FileManager.default.createDirectory(at: fakeAppBin, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: binDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let launcher = fakeAppBin.appendingPathComponent("graticule")
+        try Data("#!/bin/sh\necho ok\n".utf8).write(to: launcher)
+        let installedPath = try CommandLineInstaller.install(destinationDir: binDir, launcherURL: launcher)
+        XCTAssertEqual(installedPath, binDir.appendingPathComponent("graticule").path)
+
+        let st = CommandLineInstaller.status(launcherURL: launcher, searchPaths: [installedPath])
+        XCTAssertEqual(st.installedPath, installedPath)
+        XCTAssertTrue(st.pointsToCurrentBundle)
+
+        let removed = try CommandLineInstaller.uninstall(searchPaths: [installedPath], appBundleOnly: true)
+        XCTAssertEqual(removed, [installedPath])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: installedPath))
+    }
+
     @MainActor
     private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
         if let result = view as? T, matching(result) { return result }

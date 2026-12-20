@@ -335,3 +335,103 @@ final class BackendEnvironment: ObservableObject {
         return nil
     }
 }
+
+enum CommandLineInstaller {
+    enum InstallError: LocalizedError {
+        case missingBundledLauncher
+        case writeFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingBundledLauncher:
+                return "Bundled 'graticule' launcher was not found inside this app bundle."
+            case .writeFailed(let detail):
+                return "Could not install 'graticule' command: \(detail)"
+            }
+        }
+    }
+
+    struct Status: Equatable, Sendable {
+        let installedPath: String?
+        let pointsToCurrentBundle: Bool
+    }
+
+    static var bundledLauncherURL: URL? {
+        Bundle.main.resourceURL?.appendingPathComponent("bin/graticule")
+    }
+
+    static var candidateInstallPaths: [String] {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return [
+            "\(home)/.local/bin/graticule",
+            "/opt/homebrew/bin/graticule",
+            "/usr/local/bin/graticule",
+        ]
+    }
+
+    private static func preferredDestinationDirectory() -> URL {
+        let fm = FileManager.default
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] where fm.isWritableFile(atPath: dir) {
+            return URL(fileURLWithPath: dir, isDirectory: true)
+        }
+        return fm.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true)
+    }
+
+    static func status(launcherURL: URL? = bundledLauncherURL, searchPaths: [String] = candidateInstallPaths) -> Status {
+        let fm = FileManager.default
+        let targetReal = launcherURL.map { $0.resolvingSymlinksInPath().path }
+        for path in searchPaths {
+            if let attrs = try? fm.attributesOfItem(atPath: path) {
+                let type = attrs[.type] as? FileAttributeType
+                if type == .typeSymbolicLink, let dest = try? fm.destinationOfSymbolicLink(atPath: path) {
+                    let destURL = dest.hasPrefix("/")
+                        ? URL(fileURLWithPath: dest)
+                        : URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(dest)
+                    let matches = (targetReal != nil && destURL.resolvingSymlinksInPath().path == targetReal)
+                    return Status(installedPath: path, pointsToCurrentBundle: matches)
+                }
+                return Status(installedPath: path, pointsToCurrentBundle: false)
+            }
+        }
+        return Status(installedPath: nil, pointsToCurrentBundle: false)
+    }
+
+    @discardableResult
+    static func install(destinationDir: URL? = nil, launcherURL: URL? = bundledLauncherURL) throws -> String {
+        let fm = FileManager.default
+        guard let launcher = launcherURL, fm.fileExists(atPath: launcher.path) else {
+            throw InstallError.missingBundledLauncher
+        }
+        let dir = destinationDir ?? preferredDestinationDirectory()
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let linkURL = dir.appendingPathComponent("graticule")
+            if (try? fm.attributesOfItem(atPath: linkURL.path)) != nil {
+                try fm.removeItem(at: linkURL)
+            }
+            try fm.createSymbolicLink(at: linkURL, withDestinationURL: launcher)
+            return linkURL.path
+        } catch {
+            throw InstallError.writeFailed(error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    static func uninstall(searchPaths: [String] = candidateInstallPaths, appBundleOnly: Bool = true) throws -> [String] {
+        let fm = FileManager.default
+        var removed: [String] = []
+        for path in searchPaths {
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  (attrs[.type] as? FileAttributeType) == .typeSymbolicLink,
+                  let dest = try? fm.destinationOfSymbolicLink(atPath: path) else {
+                continue
+            }
+            if appBundleOnly && !dest.contains(".app/") {
+                continue
+            }
+            try fm.removeItem(atPath: path)
+            removed.append(path)
+        }
+        return removed
+    }
+}

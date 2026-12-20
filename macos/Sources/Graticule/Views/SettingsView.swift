@@ -9,6 +9,9 @@ struct SettingsView: View {
     @State private var registrationError: String?
     @State private var isRegistering = false
     @State private var isTestingBackend = false
+    @State private var cliStatus = CommandLineInstaller.status()
+    @State private var cliMessage: String?
+    @State private var cliError: String?
 
     init(workspace: WorkspaceManager) {
         self.workspace = workspace
@@ -193,8 +196,74 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Command Line Tool") {
+                HStack {
+                    if cliStatus.installedPath != nil {
+                        Label(
+                            cliStatus.pointsToCurrentBundle ? "Installed" : "Installed (other location)",
+                            systemImage: cliStatus.pointsToCurrentBundle ? "checkmark.circle.fill" : "exclamationmark.circle"
+                        )
+                        .foregroundStyle(cliStatus.pointsToCurrentBundle ? .green : .orange)
+                        Spacer()
+                        Button("Uninstall") {
+                            do {
+                                let removed = try CommandLineInstaller.uninstall()
+                                cliError = nil
+                                cliMessage = removed.isEmpty ? "No app-managed symlink found to remove." : "Removed \(removed.joined(separator: ", "))."
+                            } catch {
+                                cliError = error.localizedDescription
+                            }
+                            cliStatus = CommandLineInstaller.status()
+                        }
+                        Button("Reinstall") {
+                            installCLI()
+                        }
+                    } else {
+                        Label("Not installed", systemImage: "terminal")
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Install 'graticule'") {
+                            installCLI()
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+                if let path = cliStatus.installedPath {
+                    Text(path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                if let cliMessage {
+                    Text(cliMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let cliError {
+                    Text(cliError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .textSelection(.enabled)
+                }
+            }
+
         }
         .formStyle(.grouped)
+        .onAppear { cliStatus = CommandLineInstaller.status() }
+    }
+
+    private func installCLI() {
+        do {
+            let path = try CommandLineInstaller.install()
+            cliError = nil
+            cliMessage = path.contains("/.local/bin/")
+                ? "Installed. Make sure ~/.local/bin is on your PATH."
+                : "Installed successfully."
+        } catch {
+            cliMessage = nil
+            cliError = error.localizedDescription
+        }
+        cliStatus = CommandLineInstaller.status()
     }
 
     private func activePath(_ title: String, _ path: String) -> some View {

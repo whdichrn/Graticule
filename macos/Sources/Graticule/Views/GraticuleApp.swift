@@ -165,6 +165,24 @@ struct GraticuleApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Graticule") { AboutView.show() }
+                Divider()
+                Button("Install 'graticule' Command…") {
+                    let alert = NSAlert()
+                    do {
+                        let path = try CommandLineInstaller.install()
+                        alert.alertStyle = .informational
+                        alert.messageText = "Command Line Tool Installed"
+                        let hint = path.contains("/.local/bin/")
+                            ? "\n\nMake sure ~/.local/bin is in your shell PATH."
+                            : ""
+                        alert.informativeText = "Installed symlink at:\n\(path)\(hint)"
+                    } catch {
+                        alert.alertStyle = .warning
+                        alert.messageText = "Installation Failed"
+                        alert.informativeText = error.localizedDescription
+                    }
+                    alert.runModal()
+                }
             }
 
             CommandGroup(replacing: .newItem) {
