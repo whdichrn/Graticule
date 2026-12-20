@@ -7,9 +7,9 @@
     dirParent: null,
     datasets: new Map(), // path -> meta
     expandedDatasets: new Set(),
-    collapsedPlotGroups: new Set(),
-    expandedOtherGroups: new Set(),
-    inspected: null, // {kind: 'dataset'|'group'|'variable', path, isPlotable?, varName?}
+    expandedGroups: new Set(),
+    collapsedGroups: new Set(),
+    inspected: null, // {kind: 'dataset'|'group'|'variable', path, isPlotable?, groupPath?, varName?}
     plotted: null,   // {path, varName, config, render, hover}
     history: [],     // [{label, region, projection, projection_mode, title}]
     historyIndex: -1,
@@ -21,6 +21,7 @@
     imgH: 0,
     drag: null,
     selectStart: null,
+    selectExact: false,
     hoverTimer: null,
     renderTimer: null,
     renderGen: 0,
@@ -31,6 +32,9 @@
     filesExpanded: true,
     datasetsExpanded: true,
     lastDirEntries: [],
+    cnBorderStatus: null,
+    cnDownloading: false,
+    serverStopped: false,
   };
 
   let paletteStops = {
@@ -106,10 +110,71 @@
     return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
   }
 
+  function formatNum(value, maxDec = 4) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return String(value ?? "");
+    const factor = 10 ** maxDec;
+    const rounded = Math.round(n * factor) / factor;
+    const cleaned = Math.abs(rounded) < 1e-12 ? 0 : rounded;
+    if (Math.abs(cleaned - Math.round(cleaned)) < 1e-9) return String(Math.round(cleaned));
+    return cleaned.toFixed(maxDec).replace(/\.?0+$/, "") || "0";
+  }
+
   function formatRegion(r, isGeo) {
     if (!r || r.length !== 4) return "";
-    if (!isGeo) return `X ${r[0].toFixed(2)}..${r[1].toFixed(2)}, Y ${r[2].toFixed(2)}..${r[3].toFixed(2)}`;
-    return `${r[0].toFixed(2)}°..${r[1].toFixed(2)}°, ${r[2].toFixed(2)}°..${r[3].toFixed(2)}°`;
+    if (!isGeo) return `X ${formatNum(r[0], 4)}..${formatNum(r[1], 4)}, Y ${formatNum(r[2], 4)}..${formatNum(r[3], 4)}`;
+    return `${formatNum(r[0], 3)}°..${formatNum(r[1], 3)}°, ${formatNum(r[2], 3)}°..${formatNum(r[3], 3)}°`;
+  }
+
+  const PROJ_SINGLE_PREFIXES = new Set(["W", "R", "H", "N", "I", "Q", "M", "G", "A", "S", "T", "E", "F", "C", "L", "B"]);
+  function splitProjPrefix(code) {
+    const trimmed = String(code || "").trim();
+    if (!trimmed || trimmed === "IntMollOcean") return null;
+    const upper = trimmed.toUpperCase();
+    if (upper.startsWith("KF") || upper.startsWith("KS")) {
+      return { prefix: trimmed.slice(0, 2), body: trimmed.slice(2) };
+    }
+    if (upper[0] !== "X" && PROJ_SINGLE_PREFIXES.has(upper[0])) {
+      return { prefix: trimmed.slice(0, 1), body: trimmed.slice(1) };
+    }
+    return null;
+  }
+  function supportsCentralMeridian(code) {
+    return splitProjPrefix(code) !== null;
+  }
+  function extractCentralMeridian(code) {
+    const sp = splitProjPrefix(code);
+    if (!sp) return null;
+    const parts = sp.body.split("/");
+    if (parts.length < 2) return null;
+    const num = Number(parts[0]);
+    return Number.isFinite(num) ? num : null;
+  }
+  function applyingCentralMeridian(lon0, code) {
+    const sp = splitProjPrefix(code);
+    if (!sp) return code;
+    const lonStr = formatNum(lon0, 6);
+    const parts = sp.body.split("/");
+    if (!parts.length) return code;
+    if (parts.length === 1) return `${sp.prefix}${lonStr}/${parts[0]}`;
+    parts[0] = lonStr;
+    return sp.prefix + parts.join("/");
+  }
+  function shiftedGlobalRegion(region, lon0) {
+    if (!region || region.length !== 4 || (region[1] - region[0]) < 359.0) return region;
+    const s = region[2], n = region[3];
+    if (Math.abs(lon0) < 1e-6) return [-180, 180, s, n];
+    if (Math.abs(Math.abs(lon0) - 180) < 1e-6) return [0, 360, s, n];
+    return [lon0 - 180, lon0 + 180, s, n];
+  }
+
+  function varGroupPath(name) {
+    const idx = String(name || "").lastIndexOf("/");
+    return idx > 0 ? name.slice(0, idx) : "";
+  }
+  function varShortName(name) {
+    const idx = String(name || "").lastIndexOf("/");
+    return idx >= 0 ? name.slice(idx + 1) : String(name || "");
   }
 
   function buildGridSpec(meta, v, slices) {
@@ -288,8 +353,8 @@
       const meta = state.datasets.get(path) || await apiPost("/api/open_dataset", { path });
       state.datasets.set(meta.file_path, meta);
       state.expandedDatasets.add(meta.file_path);
-      $("fileCount").textContent = `${state.datasets.size} file${state.datasets.size === 1 ? "" : "s"}`;
-      $("datasetCount").textContent = state.datasets.size ? String(state.datasets.size) : "";
+      updateDatasetCounts();
+      renderFileList();
       const plottables = meta.variables.filter((v) => v.is_2d_plotable);
       if (autoPlotIfSingle && plottables.length === 1) {
         state.inspected = { kind: "variable", path: meta.file_path, varName: plottables[0].name };
@@ -308,24 +373,72 @@
     }
   }
 
+  function updateDatasetCounts() {
+    const count = state.datasets.size;
+    $("fileCount").textContent = `${count} file${count === 1 ? "" : "s"}`;
+    $("datasetCount").textContent = count ? String(count) : "";
+  }
+
+  function closeDataset(path) {
+    if (!state.datasets.has(path)) return;
+    state.datasets.delete(path);
+    state.expandedDatasets.delete(path);
+    for (const k of [...state.expandedGroups]) {
+      if (k.includes(`:${path}::`)) state.expandedGroups.delete(k);
+    }
+    for (const k of [...state.collapsedGroups]) {
+      if (k.includes(`:${path}::`)) state.collapsedGroups.delete(k);
+    }
+    if (state.inspected?.path === path) {
+      state.inspected = null;
+      renderInfoPanel();
+    }
+    if (state.plotted?.path === path) {
+      state.plotted = null;
+      state.history = [];
+      state.historyIndex = -1;
+      state.imgW = 0;
+      state.imgH = 0;
+      $("mapImage").classList.add("hidden");
+      $("mapImage").removeAttribute("src");
+      $("emptyState").classList.remove("hidden");
+      $("regionReadout").textContent = "";
+      $("coordReadout").textContent = "Lon --  Lat --";
+      $("valueReadout").textContent = "";
+      enablePlotControls(false);
+      renderBreadcrumbs();
+      renderSliceControls();
+      switchTab("info");
+      renderMapPanel();
+      renderStylePanel();
+    }
+    updateDatasetCounts();
+    renderFileList();
+    renderSidebarTree();
+    setStatus("Closed dataset");
+  }
+
   function renderSidebarTree() {
     const q = $("varFilter").value.trim().toLowerCase();
     const tree = $("datasetTree");
     tree.innerHTML = "";
-    let alt = 0;
 
-    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick, onToggleExpand = null, indentPx = 0) => {
+    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick, onToggleExpand = null, indentPx = 0, onClose = null) => {
       const row = document.createElement("div");
       row.className = `tree-row ${cls}${isSelected ? " selected" : ""}`;
       if (indentPx > 0) row.style.paddingLeft = `${indentPx}px`;
       const chevHtml = chevron
         ? `<button type="button" class="tree-chevron" aria-label="Toggle expand">${chevron}</button>`
         : '<span class="tree-chevron-spacer"></span>';
+      const closeHtml = onClose
+        ? '<button type="button" class="tree-close-btn" title="Close dataset" aria-label="Close dataset">×</button>'
+        : "";
       row.innerHTML = `
         ${chevHtml}
         <span class="tree-name">${escapeHtml(label)}</span>
         ${isPlotted ? '<span class="tree-plotted-dot"></span>' : ""}
         ${detail ? `<span class="tree-detail">${escapeHtml(detail)}</span>` : ""}
+        ${closeHtml}
       `;
       if (chevron && onToggleExpand) {
         row.querySelector(".tree-chevron").addEventListener("click", (e) => {
@@ -333,9 +446,42 @@
           onToggleExpand();
         });
       }
+      if (onClose) {
+        row.querySelector(".tree-close-btn").addEventListener("click", (e) => {
+          e.stopPropagation();
+          onClose();
+        });
+      }
       row.addEventListener("click", onClick);
       if (onDblClick) row.addEventListener("dblclick", onDblClick);
       tree.appendChild(row);
+    };
+
+    const addVarRow = (meta, v, indentPx) => {
+      const vSel = state.inspected?.kind === "variable" && state.inspected.path === meta.file_path && state.inspected.varName === v.name;
+      const vPlot = v.is_2d_plotable && state.plotted?.path === meta.file_path && state.plotted?.varName === v.name;
+      const shape = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
+      const unit = (v.attrs.find(([k]) => k === "units") || [])[1] || "";
+      const detail = v.is_2d_plotable && v.is_categorical && v.flag_values?.length
+        ? `${shape} · ${v.flag_values.length} flags`
+        : (v.is_2d_plotable && unit && !(v.is_categorical && unit === "1") ? `${shape} · ${unit}` : shape);
+      addRow(
+        "var",
+        varShortName(v.name),
+        detail,
+        vSel,
+        vPlot,
+        "",
+        () => {
+          state.inspected = { kind: "variable", path: meta.file_path, varName: v.name };
+          switchTab("info");
+          renderSidebarTree();
+          renderInfoPanel();
+        },
+        v.is_2d_plotable ? () => plotVariable(meta.file_path, v.name) : null,
+        null,
+        indentPx
+      );
     };
 
     for (const meta of state.datasets.values()) {
@@ -366,86 +512,71 @@
         },
         toggleDataset,
         toggleDataset,
-        2
+        2,
+        () => closeDataset(meta.file_path)
       );
 
       if (!dsExpanded) continue;
 
-      // Flatten plottable variables directly under the dataset row (matching macOS GUI).
-      for (const v of plottables) {
-        const vSel = state.inspected?.kind === "variable" && state.inspected.path === meta.file_path && state.inspected.varName === v.name;
-        const vPlot = state.plotted?.path === meta.file_path && state.plotted?.varName === v.name;
-        const shape = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
-        const unit = (v.attrs.find(([k]) => k === "units") || [])[1] || "";
-        const detail = v.is_categorical && v.flag_values?.length
-          ? `${shape} · ${v.flag_values.length} flags`
-          : (unit && !(v.is_categorical && unit === "1") ? `${shape} · ${unit}` : shape);
-        addRow(
-          "var",
-          v.name,
-          detail,
-          vSel,
-          vPlot,
-          "",
-          () => {
-            state.inspected = { kind: "variable", path: meta.file_path, varName: v.name };
-            switchTab("info");
-            renderSidebarTree();
-            renderInfoPanel();
-          },
-          () => plotVariable(meta.file_path, v.name),
-          null,
-          14
-        );
+      // Mirror macOS DatasetSidebarView: flatten root plottables; group named HDF5 paths & non-plottables.
+      const buckets = [];
+      for (const [isPlottable, vars] of [[true, plottables], [false, others]]) {
+        const byGroup = new Map();
+        for (const v of vars) {
+          const gp = varGroupPath(v.name);
+          if (!byGroup.has(gp)) byGroup.set(gp, []);
+          byGroup.get(gp).push(v);
+        }
+        const sortedPaths = [...byGroup.keys()].sort();
+        for (const gp of sortedPaths) {
+          buckets.push({ isPlottable, groupPath: gp, members: byGroup.get(gp) });
+        }
       }
 
-      if (others.length) {
-        const gExp = Boolean(q) || state.expandedOtherGroups.has(meta.file_path);
-        const gSel = state.inspected?.kind === "group" && state.inspected.path === meta.file_path && state.inspected.isPlotable === false;
-        const toggleOtherGroup = () => {
-          if (state.expandedOtherGroups.has(meta.file_path)) state.expandedOtherGroups.delete(meta.file_path);
-          else state.expandedOtherGroups.add(meta.file_path);
+      const namedGroupCount = buckets.filter((b) => !(b.isPlottable && !b.groupPath)).length;
+      for (const bucket of buckets) {
+        const { isPlottable, groupPath, members } = bucket;
+        if (isPlottable && !groupPath) {
+          for (const v of members) addVarRow(meta, v, 14);
+          continue;
+        }
+        const gKey = `grp:${isPlottable}:${meta.file_path}::${groupPath}`;
+        const openByDefault = isPlottable && (!groupPath || namedGroupCount === 1);
+        const gExp = Boolean(q) || state.expandedGroups.has(gKey) || (openByDefault && !state.collapsedGroups.has(gKey));
+        const gSel = state.inspected?.kind === "group"
+          && state.inspected.path === meta.file_path
+          && Boolean(state.inspected.isPlotable) === isPlottable
+          && (state.inspected.groupPath || "") === groupPath;
+        const toggleGroup = () => {
+          if (gExp) {
+            state.expandedGroups.delete(gKey);
+            state.collapsedGroups.add(gKey);
+          } else {
+            state.collapsedGroups.delete(gKey);
+            state.expandedGroups.add(gKey);
+          }
           renderSidebarTree();
         };
+        const baseTitle = !groupPath ? (isPlottable ? "Plottable Variables" : "Coordinates & Other") : (groupPath + (isPlottable ? "" : " · Other"));
         addRow(
           "group",
-          `Coordinates & Other (${others.length})`,
+          `${baseTitle} (${members.length})`,
           "",
           gSel,
           false,
           gExp ? "▾" : "▸",
           () => {
-            state.inspected = { kind: "group", path: meta.file_path, isPlotable: false };
+            state.inspected = { kind: "group", path: meta.file_path, isPlotable: isPlottable, groupPath };
             switchTab("info");
             renderSidebarTree();
             renderInfoPanel();
           },
-          toggleOtherGroup,
-          toggleOtherGroup,
+          toggleGroup,
+          toggleGroup,
           14
         );
         if (gExp) {
-          for (const v of others) {
-            const vSel = state.inspected?.kind === "variable" && state.inspected.path === meta.file_path && state.inspected.varName === v.name;
-            const detail = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
-            addRow(
-              "var",
-              v.name,
-              detail,
-              vSel,
-              false,
-              "",
-              () => {
-                state.inspected = { kind: "variable", path: meta.file_path, varName: v.name };
-                switchTab("info");
-                renderSidebarTree();
-                renderInfoPanel();
-              },
-              null,
-              null,
-              28
-            );
-          }
+          for (const v of members) addVarRow(meta, v, 28);
         }
       }
     }
@@ -549,6 +680,9 @@
       setStatus(`Rendered in ${result.elapsed_sec.toFixed(2)}s${execSuffix}`);
       clearError();
       renderMapPanel();
+      if (!document.activeElement || !$("tabStyle").contains(document.activeElement)) {
+        renderStylePanel();
+      }
     } catch (err) {
       if (myGen !== state.renderGen) return;
       showError(err.message);
@@ -599,6 +733,13 @@
     backBtn.disabled = state.historyIndex <= 0;
     backBtn.onclick = () => jumpHistory(state.historyIndex - 1);
     bar.appendChild(backBtn);
+
+    const fwdBtn = document.createElement("button");
+    fwdBtn.className = "btn-xs";
+    fwdBtn.textContent = "Forward";
+    fwdBtn.disabled = state.historyIndex >= state.history.length - 1;
+    fwdBtn.onclick = () => jumpHistory(state.historyIndex + 1);
+    bar.appendChild(fwdBtn);
 
     state.history.forEach((entry, idx) => {
       if (idx > 0) {
@@ -731,7 +872,11 @@
     const meta = state.datasets.get(target.path);
     if (!meta) return;
     const v = target.kind === "variable" ? meta.variables.find((item) => item.name === target.varName) : null;
-    const header = v ? v.name : (target.kind === "group" ? (target.isPlotable ? "Plottable Grids" : "Coordinates & Other") : meta.file_name);
+    const header = v
+      ? v.name
+      : (target.kind === "group"
+        ? (target.groupPath ? `${target.groupPath}${target.isPlotable ? "" : " · Other"}` : (target.isPlotable ? "Plottable Variables" : "Coordinates & Other"))
+        : meta.file_name);
 
     let html = `<div class="card">
       <div><strong>${escapeHtml(header)}</strong></div>
@@ -747,8 +892,8 @@
         <div class="kv"><span>Dimensions</span><span>${escapeHtml(v.dimensions.length ? v.dimensions.join(", ") : "scalar")}</span></div>
         <div class="kv"><span>Shape</span><span class="mono">${escapeHtml(v.shape.length ? v.shape.join(" × ") : "scalar")}</span></div>
         <div class="kv"><span>Type</span><span class="mono">${escapeHtml(v.dtype)}</span></div>
-        ${v.x_range ? `<div class="kv"><span>${v.is_geographic ? "Lon" : "X"} Range</span><span class="mono">${v.x_range[0].toFixed(4)} … ${v.x_range[1].toFixed(4)}</span></div>` : ""}
-        ${v.y_range ? `<div class="kv"><span>${v.is_geographic ? "Lat" : "Y"} Range</span><span class="mono">${v.y_range[0].toFixed(4)} … ${v.y_range[1].toFixed(4)}</span></div>` : ""}
+        ${v.x_range ? `<div class="kv"><span>${v.is_geographic ? "Lon" : "X"} Range</span><span class="mono">${formatNum(v.x_range[0], 4)} … ${formatNum(v.x_range[1], 4)}</span></div>` : ""}
+        ${v.y_range ? `<div class="kv"><span>${v.is_geographic ? "Lat" : "Y"} Range</span><span class="mono">${formatNum(v.y_range[0], 4)} … ${formatNum(v.y_range[1], 4)}</span></div>` : ""}
         ${v.unsupported_reason ? `<div class="small" style="color:#d97706">${escapeHtml(v.unsupported_reason)}</div>` : ""}
       </div>`;
 
@@ -770,7 +915,7 @@
       }
     } else {
       const list = target.kind === "group"
-        ? meta.variables.filter((item) => item.is_2d_plotable === target.isPlotable)
+        ? meta.variables.filter((item) => item.is_2d_plotable === Boolean(target.isPlotable) && varGroupPath(item.name) === (target.groupPath || ""))
         : meta.variables;
       html += `<div class="card-title">Variables (${list.length})</div><div class="card">`;
       for (const item of list) {
@@ -797,50 +942,143 @@
     $("infoPlotBtn")?.addEventListener("click", () => plotVariable(meta.file_path, v.name));
   }
 
+  async function refreshCNBorderStatus() {
+    try {
+      state.cnBorderStatus = await apiPost("/api/cn_border_status", {});
+      if (state.activeTab === "map") renderMapPanel();
+    } catch (_) {}
+  }
+
+  async function refreshRecommendations() {
+    if (!state.plotted) return;
+    const cfg = state.plotted.config;
+    if (!cfg.is_geographic) {
+      state.recommendations = [{ label: "Cartesian linear", code: "X16c/10c", category: "Linear" }];
+      return;
+    }
+    try {
+      const meta = state.datasets.get(state.plotted.path);
+      const v = meta?.variables.find((item) => item.name === state.plotted.varName);
+      const rec = await apiPost("/api/recommend_projections", {
+        region: cfg.region,
+        var_name: cfg.variable_name,
+        var_attrs: v ? Object.fromEntries((v.attrs || []).map(([k, val]) => [k, val])) : { description: cfg.variable_description },
+        is_geographic: true,
+        is_track: Boolean(v?.is_track),
+      });
+      state.recommendations = rec.projections || [];
+      if (cfg.projection_mode === "auto" && state.recommendations.length) {
+        cfg.projection = state.recommendations[0].code;
+      }
+    } catch (_) {}
+  }
+
   function renderMapPanel() {
     const panel = $("tabMap");
     if (!state.plotted) { panel.innerHTML = ""; return; }
     const cfg = state.plotted.config;
+    const isGeo = Boolean(cfg.is_geographic);
     const r = cfg.region || [0, 360, -90, 90];
     const recOpts = state.recommendations.map((p) => `<option value="${escapeHtml(p.code)}" ${cfg.projection === p.code ? "selected" : ""}>${escapeHtml(p.label)}</option>`).join("");
+    const showCenter = isGeo && supportsCentralMeridian(cfg.projection);
+    const curLon0 = showCenter ? extractCentralMeridian(cfg.projection) : null;
+    const isZeroLon = curLon0 !== null && Math.abs(curLon0) < 1e-6;
+    const is180Lon = curLon0 !== null && Math.abs(Math.abs(curLon0) - 180) < 1e-6;
+    const activeBorder = cfg.border_mode || "none";
+    const needsCN = activeBorder.includes("cn_");
+    if (needsCN && state.cnBorderStatus === null) refreshCNBorderStatus();
+    const cnMissing = needsCN && state.cnBorderStatus && !state.cnBorderStatus.installed;
     panel.innerHTML = `
       <div class="card-title">Projection (-J)</div>
       <div class="card">
-        <label class="field">Recommended<select id="projSelect">${recOpts}<option value="${escapeHtml(cfg.projection)}" ${state.recommendations.some((p) => p.code === cfg.projection) ? "" : "selected"}>Custom: ${escapeHtml(cfg.projection)}</option></select></label>
-        <label class="field">Custom GMT code<input id="projCustom" type="text" value="${escapeHtml(cfg.projection)}"></label>
+        ${isGeo ? `<label class="checkbox-inline"><input id="autoProjChk" type="checkbox" ${cfg.projection_mode === "auto" ? "checked" : ""}> Auto-select projection</label>` : ""}
+        <label class="field">Preset<select id="projSelect">${recOpts}<option value="${escapeHtml(cfg.projection)}" ${state.recommendations.some((p) => p.code === cfg.projection) ? "" : "selected"}>Custom: ${escapeHtml(cfg.projection)}</option></select></label>
+        ${showCenter ? `<div class="center-row">
+          <span class="center-label" title="Central meridian (longitude)">Center</span>
+          <button id="center0Btn" class="btn-xs${isZeroLon ? " active" : ""}" type="button">0°</button>
+          <button id="center180Btn" class="btn-xs${is180Lon ? " active" : ""}" type="button">180°</button>
+          <input id="centerLonInput" type="text" placeholder="lon0" value="${curLon0 !== null ? formatNum(curLon0, 4) : ""}">
+        </div>` : ""}
+        <label class="field">GMT -J<input id="projCustom" class="mono" type="text" placeholder="${isGeo ? "e.g. M16c" : "e.g. X16c/10c"}" value="${escapeHtml(cfg.projection)}"></label>
       </div>
-      <div class="card-title">Region (-R)</div>
+      <div class="card-title">${isGeo ? "Region (-R)" : "Data Bounds (-R)"}</div>
       <div class="card">
         <div class="field-grid-2">
-          <label class="field">${cfg.is_geographic ? "West" : "X Min"}<input id="regW" type="number" step="any" value="${r[0]}"></label>
-          <label class="field">${cfg.is_geographic ? "East" : "X Max"}<input id="regE" type="number" step="any" value="${r[1]}"></label>
-          <label class="field">${cfg.is_geographic ? "South" : "Y Min"}<input id="regS" type="number" step="any" value="${r[2]}"></label>
-          <label class="field">${cfg.is_geographic ? "North" : "Y Max"}<input id="regN" type="number" step="any" value="${r[3]}"></label>
+          <label class="field">${isGeo ? "W" : "X min"}<input id="regW" type="number" step="any" value="${formatNum(r[0], 6)}"></label>
+          <label class="field">${isGeo ? "E" : "X max"}<input id="regE" type="number" step="any" value="${formatNum(r[1], 6)}"></label>
+          <label class="field">${isGeo ? "S" : "Y min"}<input id="regS" type="number" step="any" value="${formatNum(r[2], 6)}"></label>
+          <label class="field">${isGeo ? "N" : "Y max"}<input id="regN" type="number" step="any" value="${formatNum(r[3], 6)}"></label>
         </div>
         <div class="btn-row">
-          <button id="applyRegionBtn" class="btn btn-primary" type="button">Apply Region</button>
-          <button id="resetRegionBtn" class="btn" type="button">Full Grid</button>
+          <button id="applyRegionBtn" class="btn btn-primary" type="button">Apply Bounds</button>
+          <button id="resetRegionBtn" class="btn" type="button">Full Extent</button>
         </div>
       </div>
-      <div class="card-title">Map Layers</div>
+      <div class="card-title">${isGeo ? "Overlays & Masking" : "Frame & Colorbar"}</div>
       <div class="card">
-        <label class="checkbox-inline"><input id="coastChk" type="checkbox" ${cfg.show_coast ? "checked" : ""}> Coastlines</label>
-        <label class="field">Mask<select id="maskSelect">
+        ${isGeo ? `
+        <label class="field">Mask area<select id="maskSelect">
           <option value="none" ${cfg.mask_mode === "none" ? "selected" : ""}>None</option>
-          <option value="land" ${cfg.mask_mode === "land" ? "selected" : ""}>Mask Land</option>
-          <option value="ocean" ${cfg.mask_mode === "ocean" ? "selected" : ""}>Mask Ocean</option>
+          <option value="land" ${cfg.mask_mode === "land" ? "selected" : ""}>Hide land (ocean only)</option>
+          <option value="ocean" ${cfg.mask_mode === "ocean" ? "selected" : ""}>Hide ocean (land only)</option>
         </select></label>
+        ${cfg.mask_mode !== "none" ? `<label class="field">Mask fill<input id="maskColorInput" class="mono" type="text" value="${escapeHtml(cfg.mask_color || "gray90")}"></label>` : ""}
+        <label class="checkbox-inline"><input id="coastChk" type="checkbox" ${cfg.show_coast ? "checked" : ""}> Coastlines</label>
         <label class="field">Borders<select id="borderSelect">
-          <option value="none" ${cfg.border_mode === "none" ? "selected" : ""}>None</option>
-          <option value="gmt_global" ${cfg.border_mode === "gmt_global" ? "selected" : ""}>Global Borders</option>
-          <option value="cn_l1" ${cfg.border_mode === "cn_l1" ? "selected" : ""}>CN Border (L1)</option>
-          <option value="cn_la" ${cfg.border_mode === "cn_la" ? "selected" : ""}>CN Border (La)</option>
-          <option value="global_cn_la" ${cfg.border_mode === "global_cn_la" ? "selected" : ""}>Global + CN (La)</option>
+          <option value="none" ${activeBorder === "none" ? "selected" : ""}>None</option>
+          <option value="gmt_global" ${activeBorder === "gmt_global" ? "selected" : ""}>GMT Built-in (-N1)</option>
+          <option value="cn_l1" ${activeBorder === "cn_l1" ? "selected" : ""}>CN-border L1 (National + 10-dash)</option>
+          <option value="cn_la" ${activeBorder === "cn_la" ? "selected" : ""}>CN-border La (+ Provinces)</option>
+          <option value="global_cn_l1" ${activeBorder === "global_cn_l1" ? "selected" : ""}>Global + CN-border L1</option>
+          <option value="global_cn_la" ${activeBorder === "global_cn_la" ? "selected" : ""}>Global + CN-border La</option>
         </select></label>
+        ${needsCN ? `<label class="field">Border pen<input id="borderPenInput" class="mono" type="text" value="${escapeHtml(cfg.border_pen || "0.5p,gray25")}"></label>` : ""}
+        ${cnMissing ? `<div class="cn-alert">
+          <span>GMT-China CN-border dataset not found on server.</span>
+          <button id="installCNBorderBtn" class="btn-xs btn-primary" type="button" ${state.cnDownloading ? "disabled" : ""}>${state.cnDownloading ? "Downloading…" : "Download CN-border"}</button>
+        </div>` : ""}
+        ` : ""}
+        <label class="checkbox-inline"><input id="frameChk" type="checkbox" ${cfg.show_frame !== false ? "checked" : ""}> Frame &amp; tick labels</label>
         <label class="checkbox-inline"><input id="gridChk" type="checkbox" ${cfg.show_grid ? "checked" : ""}> Gridlines</label>
+        <label class="checkbox-inline"><input id="colorbarChk" type="checkbox" ${cfg.show_colorbar !== false ? "checked" : ""}> Colorbar</label>
+        ${isGeo ? `<label class="field">Coast detail<select id="coastResSelect">
+          <option value="c" ${cfg.coast_resolution === "c" ? "selected" : ""}>Crude</option>
+          <option value="l" ${cfg.coast_resolution === "l" ? "selected" : ""}>Low</option>
+          <option value="i" ${cfg.coast_resolution === "i" ? "selected" : ""}>Intermediate</option>
+          <option value="h" ${cfg.coast_resolution === "h" ? "selected" : ""}>High</option>
+          <option value="f" ${cfg.coast_resolution === "f" ? "selected" : ""}>Full</option>
+          <option value="a" ${cfg.coast_resolution === "a" ? "selected" : ""}>Auto</option>
+        </select></label>` : ""}
       </div>`;
-    $("projSelect").onchange = (e) => { cfg.projection = e.target.value; cfg.projection_mode = "manual"; $("projCustom").value = cfg.projection; scheduleRender(120); };
-    $("projCustom").onchange = (e) => { cfg.projection = e.target.value.trim(); cfg.projection_mode = "manual"; scheduleRender(120); };
+
+    const applyCenterLon = (lon0) => {
+      cfg.projection = applyingCentralMeridian(lon0, cfg.projection);
+      cfg.projection_mode = "manual";
+      cfg.region = shiftedGlobalRegion(cfg.region, lon0);
+      renderMapPanel();
+      scheduleRender(120);
+    };
+    $("autoProjChk")?.addEventListener("change", async (e) => {
+      cfg.projection_mode = e.target.checked ? "auto" : "manual";
+      if (e.target.checked) await refreshRecommendations();
+      await renderActivePlot(false);
+    });
+    $("projSelect").onchange = (e) => { cfg.projection = e.target.value; cfg.projection_mode = "manual"; renderMapPanel(); scheduleRender(120); };
+    $("center0Btn")?.addEventListener("click", () => applyCenterLon(0));
+    $("center180Btn")?.addEventListener("click", () => applyCenterLon(180));
+    $("centerLonInput")?.addEventListener("change", (e) => {
+      const cleaned = e.target.value.trim().replace(/°/g, "");
+      const val = Number(cleaned);
+      if (cleaned !== "" && Number.isFinite(val) && val >= -360 && val <= 360) applyCenterLon(val);
+    });
+    $("projCustom").onchange = (e) => {
+      const code = e.target.value.trim().replace(/^-J/, "");
+      if (!code) return;
+      cfg.projection = code;
+      cfg.projection_mode = "manual";
+      renderMapPanel();
+      scheduleRender(120);
+    };
     $("applyRegionBtn").onclick = () => {
       const next = [Number($("regW").value), Number($("regE").value), Number($("regS").value), Number($("regN").value)];
       if (next.every(Number.isFinite) && next[1] > next[0] && next[3] > next[2]) applySubregion(next);
@@ -848,21 +1086,56 @@
     $("resetRegionBtn").onclick = () => {
       if (state.history.length) jumpHistory(0);
     };
-    $("coastChk").onchange = (e) => { cfg.show_coast = e.target.checked; scheduleRender(120); };
-    $("maskSelect").onchange = (e) => { cfg.mask_mode = e.target.value; scheduleRender(120); };
-    $("borderSelect").onchange = (e) => { cfg.border_mode = e.target.value; cfg.show_borders = e.target.value.includes("global"); scheduleRender(120); };
+    $("maskSelect")?.addEventListener("change", (e) => { cfg.mask_mode = e.target.value; renderMapPanel(); scheduleRender(120); });
+    $("maskColorInput")?.addEventListener("change", (e) => { cfg.mask_color = e.target.value.trim() || "gray90"; scheduleRender(150); });
+    $("coastChk")?.addEventListener("change", (e) => { cfg.show_coast = e.target.checked; scheduleRender(120); });
+    $("borderSelect")?.addEventListener("change", (e) => {
+      const val = e.target.value;
+      cfg.border_mode = val;
+      cfg.show_borders = val === "gmt_global" || val === "global_cn_l1" || val === "global_cn_la";
+      renderMapPanel();
+      scheduleRender(120);
+    });
+    $("borderPenInput")?.addEventListener("change", (e) => { cfg.border_pen = e.target.value.trim() || "0.5p,gray25"; scheduleRender(150); });
+    $("installCNBorderBtn")?.addEventListener("click", async () => {
+      state.cnDownloading = true;
+      renderMapPanel();
+      setStatus("Downloading CN-border dataset…");
+      try {
+        await apiPost("/api/install_cn_border", {});
+        state.cnBorderStatus = await apiPost("/api/cn_border_status", {});
+        setStatus("CN-border dataset installed");
+        await renderActivePlot(false);
+      } catch (err) {
+        showError(err.message);
+        setStatus("CN-border install failed");
+      } finally {
+        state.cnDownloading = false;
+        renderMapPanel();
+      }
+    });
+    $("frameChk").onchange = (e) => { cfg.show_frame = e.target.checked; scheduleRender(120); };
     $("gridChk").onchange = (e) => { cfg.show_grid = e.target.checked; scheduleRender(120); };
+    $("colorbarChk").onchange = (e) => { cfg.show_colorbar = e.target.checked; scheduleRender(120); };
+    $("coastResSelect")?.addEventListener("change", (e) => { cfg.coast_resolution = e.target.value; scheduleRender(120); });
   }
 
   function renderStylePanel() {
     const panel = $("tabStyle");
     if (!state.plotted) { panel.innerHTML = ""; return; }
     const cfg = state.plotted.config;
+    const meta = state.datasets.get(state.plotted.path);
+    const activeVar = meta?.variables.find((item) => item.name === state.plotted.varName);
+    const isTrack = Boolean(activeVar?.is_track);
     const cpts = state.bootstrap?.cpts || Object.keys(paletteStops);
     const isBuiltIn = cpts.includes(cfg.cpt);
     const mode = cfg.cpt_categorical ? "categorical" : (cfg.cpt_continuous ? "continuous" : "discrete");
-    const lo = cfg.cpt_range ? cfg.cpt_range[0] : "";
-    const hi = cfg.cpt_range ? cfg.cpt_range[1] : "";
+    const rangeMode = cfg.cpt_range ? "manual" : (cfg.symmetric_cpt ? "symmetric" : "auto");
+    const limits = cfg.cpt_range || state.plotted.render?.resolved_config?.cpt_range || null;
+    const lo = limits?.length === 2 ? formatNum(limits[0], 6) : "";
+    const hi = limits?.length === 2 ? formatNum(limits[1], 6) : "";
+    const flagCount = (cfg.flag_values || []).length;
+    const invalidRange = rangeMode === "manual" && limits?.length === 2 && limits[0] >= limits[1];
     panel.innerHTML = `
       <div class="card-title">Palette (-C)</div>
       <div class="card">
@@ -877,23 +1150,29 @@
         ${mode === "discrete" ? `<label class="field">Levels<input id="cptLevels" type="number" min="2" max="256" value="${cfg.cpt_levels}"></label>` : ""}
         <label class="checkbox-inline"><input id="cptRevChk" type="checkbox" ${cfg.cpt_reverse ? "checked" : ""}> Reverse Palette (-Ic)</label>
       </div>
+      ${mode === "categorical" ? `
+      <div class="card-title">Categorical Flags</div>
+      <div class="card"><span class="small muted">${flagCount > 0 ? `Auto-assigning discrete colors for ${flagCount} CF flag values.` : "Assigning distinct qualitative colors per unique value."}</span></div>
+      ` : `
       <div class="card-title">Color Range (-T)</div>
       <div class="card">
+        <div class="segmented seg-3" role="group" aria-label="Color range mode">
+          <button type="button" class="seg-btn${rangeMode === "auto" ? " active" : ""}" data-range-mode="auto">Auto</button>
+          <button type="button" class="seg-btn${rangeMode === "symmetric" ? " active" : ""}" data-range-mode="symmetric">Symmetric</button>
+          <button type="button" class="seg-btn${rangeMode === "manual" ? " active" : ""}" data-range-mode="manual">Manual</button>
+        </div>
         <div class="field-grid-2">
-          <label class="field">Min<input id="rangeMin" type="number" step="any" placeholder="Auto" value="${lo}"></label>
-          <label class="field">Max<input id="rangeMax" type="number" step="any" placeholder="Auto" value="${hi}"></label>
+          <label class="field">Min<input id="rangeMin" type="number" step="any" placeholder="Auto" value="${lo}" ${rangeMode !== "manual" ? "disabled" : ""}></label>
+          <label class="field">Max<input id="rangeMax" type="number" step="any" placeholder="Auto" value="${hi}" ${rangeMode !== "manual" ? "disabled" : ""}></label>
         </div>
-        <div class="btn-row">
-          <button id="applyRangeBtn" class="btn btn-primary" type="button">Apply</button>
-          <button id="scanAutoBtn" class="btn" type="button">Auto</button>
-          <button id="scanSymBtn" class="btn" type="button">±A</button>
-        </div>
+        ${invalidRange ? '<div class="small" style="color:#dc2626">Min must be less than Max.</div>' : ""}
       </div>
+      `}
       <div class="card-title">Labels</div>
       <div class="card">
         <label class="field">Title<input id="titleInput" type="text" value="${escapeHtml(cfg.title)}"></label>
         <label class="field">Colorbar Label<input id="cbLabelInput" type="text" value="${escapeHtml(cfg.colorbar_title)}"></label>
-        <label class="field">NaN Color<input id="nanColorInput" type="text" value="${escapeHtml(cfg.nan_color || "gray90")}"></label>
+        ${isTrack ? "" : `<label class="field">NaN Color<input id="nanColorInput" type="text" value="${escapeHtml(cfg.nan_color || "gray90")}"></label>`}
       </div>
       <details id="advDetails" class="card advanced-card" ${state.advancedOpen ? "open" : ""}>
         <summary>Advanced GMT Options</summary>
@@ -910,15 +1189,9 @@
           </div>
           <div class="field-grid-2">
             <label class="field">Frame Sides<input id="advFrameSides" type="text" value="${escapeHtml(cfg.frame_sides || "WSen")}"></label>
-            <label class="field">Coast Resolution<select id="advCoastRes">
-              <option value="c" ${cfg.coast_resolution === "c" ? "selected" : ""}>Crude (c)</option>
-              <option value="l" ${cfg.coast_resolution === "l" ? "selected" : ""}>Low (l)</option>
-              <option value="i" ${cfg.coast_resolution === "i" ? "selected" : ""}>Intermediate (i)</option>
-              <option value="h" ${cfg.coast_resolution === "h" ? "selected" : ""}>High (h)</option>
-              <option value="f" ${cfg.coast_resolution === "f" ? "selected" : ""}>Full (f)</option>
-            </select></label>
+            <label class="field">Coast Pen<input id="advCoastPen" type="text" value="${escapeHtml(cfg.coast_pen || "0.4p,gray25")}"></label>
           </div>
-          <label class="field">Coast Pen<input id="advCoastPen" type="text" value="${escapeHtml(cfg.coast_pen || "0.4p,gray25")}"></label>
+          ${isTrack ? "" : `
           <label class="field">Grid Resampling<select id="advInterp">
             <option value="c" ${cfg.interpolation === "c" ? "selected" : ""}>Bicubic (c)</option>
             <option value="l" ${cfg.interpolation === "l" ? "selected" : ""}>Bilinear (l)</option>
@@ -926,7 +1199,8 @@
             <option value="b" ${cfg.interpolation === "b" ? "selected" : ""}>B-spline (b)</option>
           </select></label>
           <label class="checkbox-inline"><input id="advPreviewChk" type="checkbox" ${cfg.preview ? "checked" : ""}> Fast preview for large grids</label>
-          <label class="field">grdimage / plot args<input id="advExtraArgs" class="mono" type="text" value="${escapeHtml(cfg.extra_args || "")}"></label>
+          `}
+          <label class="field">${isTrack ? "plot args" : "grdimage args"}<input id="advExtraArgs" class="mono" type="text" value="${escapeHtml(cfg.extra_args || "")}"></label>
           <label class="field">makecpt args<input id="advMakecptArgs" class="mono" type="text" value="${escapeHtml(cfg.makecpt_args || "")}"></label>
           <label class="field">coast args<input id="advCoastArgs" class="mono" type="text" value="${escapeHtml(cfg.coast_args || "")}"></label>
           <label class="field">colorbar args<input id="advColorbarArgs" class="mono" type="text" value="${escapeHtml(cfg.colorbar_args || "")}"></label>
@@ -958,44 +1232,47 @@
       const m = e.target.value;
       cfg.cpt_categorical = m === "categorical";
       cfg.cpt_continuous = m === "continuous";
-      if (m === "categorical") cfg.interpolation = "n";
+      if (m === "categorical") {
+        cfg.interpolation = "n";
+        if (["turbo", "rainbow", "panoply"].includes(cfg.cpt)) cfg.cpt = "categorical";
+      }
       renderStylePanel();
       scheduleRender(120);
     };
     $("cptLevels")?.addEventListener("change", (e) => { cfg.cpt_levels = Math.max(2, Math.min(256, Number(e.target.value) || 16)); scheduleRender(120); });
     $("cptRevChk").onchange = (e) => { cfg.cpt_reverse = e.target.checked; updatePreviewBar(); scheduleRender(120); };
-    $("applyRangeBtn").onclick = () => {
-      const a = $("rangeMin").value.trim(), b = $("rangeMax").value.trim();
-      if (!a || !b) { cfg.cpt_range = null; }
-      else {
-        const min = Number(a), max = Number(b);
-        if (Number.isFinite(min) && Number.isFinite(max) && max > min) cfg.cpt_range = [min, max];
-      }
-      scheduleRender(80);
-    };
-    const doScan = async (sym) => {
-      try {
-        setStatus("Scanning range…");
-        const res = await apiPost("/api/scan_range", {
-          grid_spec: cfg.grid_spec,
-          source_path: cfg.source_path,
-          variable_name: cfg.variable_name,
-          slice_indices: cfg.slice_indices,
-          region: cfg.region,
-          mask_mode: cfg.mask_mode,
-          symmetric: sym,
-        });
-        cfg.cpt_range = [res.z_min, res.z_max];
-        cfg.symmetric_cpt = sym;
+    panel.querySelectorAll("[data-range-mode]").forEach((btn) => {
+      btn.onclick = () => {
+        const nextMode = btn.dataset.rangeMode;
+        if (nextMode === "auto") {
+          cfg.symmetric_cpt = false;
+          cfg.cpt_range = null;
+        } else if (nextMode === "symmetric") {
+          cfg.symmetric_cpt = true;
+          cfg.cpt_range = null;
+        } else {
+          cfg.symmetric_cpt = false;
+          cfg.cpt_range = limits?.length === 2 ? [limits[0], limits[1]] : [-1, 1];
+        }
         renderStylePanel();
-        await renderActivePlot(false);
-      } catch (err) { showError(err.message); }
+        scheduleRender(120);
+      };
+    });
+    const commitManualRange = () => {
+      if (!cfg.cpt_range) return;
+      const min = Number($("rangeMin").value);
+      const max = Number($("rangeMax").value);
+      if (Number.isFinite(min) && Number.isFinite(max)) {
+        cfg.cpt_range = [min, max];
+        if (max > min) scheduleRender(150);
+        else renderStylePanel();
+      }
     };
-    $("scanAutoBtn").onclick = () => doScan(false);
-    $("scanSymBtn").onclick = () => doScan(true);
+    $("rangeMin")?.addEventListener("change", commitManualRange);
+    $("rangeMax")?.addEventListener("change", commitManualRange);
     $("titleInput").onchange = (e) => { cfg.title = e.target.value; scheduleRender(200); };
     $("cbLabelInput").onchange = (e) => { cfg.colorbar_title = e.target.value; scheduleRender(200); };
-    $("nanColorInput").onchange = (e) => { cfg.nan_color = e.target.value.trim() || "gray90"; scheduleRender(200); };
+    $("nanColorInput")?.addEventListener("change", (e) => { cfg.nan_color = e.target.value.trim() || "gray90"; scheduleRender(200); });
 
     $("advDetails").addEventListener("toggle", (e) => { state.advancedOpen = e.target.open; });
     $("advTitleSize").onchange = (e) => { cfg.title_size = Math.max(6, Math.min(48, Number(e.target.value) || 14)); scheduleRender(180); };
@@ -1005,10 +1282,9 @@
     $("advXInt").onchange = (e) => { cfg.x_interval = Math.max(0, Number(e.target.value) || 0); scheduleRender(180); };
     $("advYInt").onchange = (e) => { cfg.y_interval = Math.max(0, Number(e.target.value) || 0); scheduleRender(180); };
     $("advFrameSides").onchange = (e) => { cfg.frame_sides = e.target.value.trim() || "WSen"; scheduleRender(180); };
-    $("advCoastRes").onchange = (e) => { cfg.coast_resolution = e.target.value; scheduleRender(160); };
     $("advCoastPen").onchange = (e) => { cfg.coast_pen = e.target.value.trim() || "0.4p,gray25"; scheduleRender(180); };
-    $("advInterp").onchange = (e) => { cfg.interpolation = e.target.value; scheduleRender(160); };
-    $("advPreviewChk").onchange = (e) => { cfg.preview = e.target.checked; scheduleRender(160); };
+    $("advInterp")?.addEventListener("change", (e) => { cfg.interpolation = e.target.value; scheduleRender(160); });
+    $("advPreviewChk")?.addEventListener("change", (e) => { cfg.preview = e.target.checked; scheduleRender(160); });
     $("advExtraArgs").onchange = (e) => { cfg.extra_args = e.target.value.trim(); scheduleRender(200); };
     $("advMakecptArgs").onchange = (e) => { cfg.makecpt_args = e.target.value.trim(); scheduleRender(200); };
     $("advCoastArgs").onchange = (e) => { cfg.coast_args = e.target.value.trim(); scheduleRender(200); };
@@ -1136,37 +1412,184 @@
         applySubregion([Number(w), Number(e), Number(s), Number(n)], label, proj);
       };
     });
-    $("quickExportBtn").onclick = () => {
-      if (state.plotted?.render?.download_url) window.location.href = state.plotted.render.download_url;
+    const copyCurrentImage = async () => {
+      if (!state.plotted?.render?.image_url) return;
+      try {
+        if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
+          throw new Error("Clipboard image copy requires a secure (localhost/HTTPS) browser context.");
+        }
+        const resp = await fetch(state.plotted.render.image_url);
+        const blob = await resp.blob();
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        setStatus("Copied image to clipboard");
+      } catch (err) {
+        showError(err.message || "Failed to copy image.");
+      }
     };
+    $("copyImageBtn").onclick = copyCurrentImage;
+    document.querySelectorAll("#exportMenu [data-quick-export]").forEach((btn) => {
+      btn.onclick = () => {
+        const fmt = btn.dataset.quickExport;
+        const pid = state.plotted?.render?.preview_id;
+        if (!pid) return;
+        const vname = String(state.plotted.varName || "map").replace(/[^\w.-]+/g, "_");
+        window.location.href = `/api/preview/${encodeURIComponent(pid)}?download=1&format=${encodeURIComponent(fmt)}&name=${encodeURIComponent(`${vname}.${fmt}`)}`;
+      };
+    });
     document.querySelectorAll("#exportMenu [data-export]").forEach((btn) => {
       btn.onclick = () => downloadPublication(btn.dataset.export);
     });
 
+    const setScriptError = (msg) => {
+      const box = $("scriptError");
+      if (!msg) { box.textContent = ""; box.classList.add("hidden"); }
+      else { box.textContent = msg; box.classList.remove("hidden"); }
+    };
+    const setScriptBusy = (busy) => {
+      $("scriptApplyBtn").disabled = busy;
+      $("scriptRunBtn").disabled = busy;
+    };
     $("scriptBtn").onclick = async () => {
       if (!state.plotted) return;
+      setScriptError("");
       try {
         const res = await apiPost("/api/generate_script", {
           config: state.plotted.config,
           output_filename: `${state.plotted.varName}.png`,
         });
         state.lastScript = res.script;
-        $("scriptText").textContent = res.script;
+        $("scriptText").value = res.script;
         $("scriptModal").classList.remove("hidden");
       } catch (err) { showError(err.message); }
     };
-    $("scriptCopyBtn").onclick = () => navigator.clipboard?.writeText(state.lastScript || "");
+    $("scriptCopyBtn").onclick = () => navigator.clipboard?.writeText($("scriptText").value || "");
     $("scriptDownloadBtn").onclick = () => {
-      const blob = new Blob([state.lastScript || ""], { type: "text/x-shellscript" });
+      const text = $("scriptText").value || "";
+      const blob = new Blob([text], { type: "text/x-shellscript" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${state.plotted?.varName || "plot"}.sh`;
+      a.download = `${String(state.plotted?.varName || "plot").replace(/[^\w.-]+/g, "_")}.sh`;
       a.click();
       URL.revokeObjectURL(url);
     };
+    $("scriptApplyBtn").onclick = async () => {
+      if (!state.plotted) return;
+      setScriptError("");
+      setScriptBusy(true);
+      try {
+        const parsed = await apiPost("/api/parse_script", {
+          script: $("scriptText").value,
+          fallback_config: state.plotted.config,
+        });
+        if (parsed.config) state.plotted.config = parsed.config;
+        await refreshRecommendations();
+        $("scriptModal").classList.add("hidden");
+        renderMapPanel();
+        renderStylePanel();
+        await renderActivePlot(true);
+      } catch (err) {
+        setScriptError(err.message);
+      } finally {
+        setScriptBusy(false);
+      }
+    };
+    $("scriptRunBtn").onclick = async () => {
+      if (!state.plotted) return;
+      setScriptError("");
+      setScriptBusy(true);
+      setStatus("Running custom script…");
+      try {
+        const res = await apiPost("/api/run_script", {
+          script: $("scriptText").value,
+          fallback_config: state.plotted.config,
+        });
+        if (res.parsed_config) state.plotted.config = res.parsed_config;
+        if (!res.image_url) {
+          setScriptError("Script completed without producing a raster PNG/JPG/TIFF preview.");
+          return;
+        }
+        state.plotted.render = {
+          ...(state.plotted.render || {}),
+          preview_id: res.preview_id,
+          image_url: res.image_url,
+          download_url: res.download_url,
+          map_bbox: null,
+          dims_cm: null,
+          resolved_config: state.plotted.config,
+        };
+        state.plotted.hover = null;
+        const img = $("mapImage");
+        await new Promise((resolve, reject) => {
+          img.onload = resolve;
+          img.onerror = () => reject(new Error("Failed to load script output image."));
+          img.src = res.image_url;
+        });
+        state.imgW = img.naturalWidth;
+        state.imgH = img.naturalHeight;
+        $("emptyState").classList.add("hidden");
+        img.classList.remove("hidden");
+        fitImage();
+        $("scriptModal").classList.add("hidden");
+        renderMapPanel();
+        renderStylePanel();
+        setStatus("Executed custom GMT script");
+      } catch (err) {
+        setScriptError(err.message);
+        setStatus("Script failed");
+      } finally {
+        setScriptBusy(false);
+      }
+    };
     $("scriptCloseBtn").onclick = () => $("scriptModal").classList.add("hidden");
     $("cdlCloseBtn").onclick = () => $("cdlModal").classList.add("hidden");
+
+    $("stopServerBtn").onclick = async () => {
+      if (!window.confirm("Stop the Graticule backend server? Any running renders will be canceled.")) return;
+      $("stopServerBtn").disabled = true;
+      setStatus("Stopping backend server…");
+      try {
+        await apiPost("/api/shutdown", {});
+      } catch (_) {}
+      state.serverStopped = true;
+      enablePlotControls(false);
+      setStatus("Backend server stopped. You can close this tab.");
+      showError("Backend server has been stopped.");
+    };
+
+    window.addEventListener("keydown", (e) => {
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      const editing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || document.activeElement?.isContentEditable;
+      if (e.key === "Escape") {
+        $("scriptModal").classList.add("hidden");
+        $("cdlModal").classList.add("hidden");
+        document.querySelectorAll(".menu").forEach((m) => m.classList.add("hidden"));
+        return;
+      }
+      if (editing) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+        const sel = window.getSelection?.()?.toString() || "";
+        if (!sel && state.plotted?.render?.image_url) {
+          e.preventDefault();
+          copyCurrentImage();
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key === "0") {
+        e.preventDefault();
+        fitImage();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "p") $("modePanBtn").click();
+      else if (k === "s") $("modeSelectBtn").click();
+      else if (k === "0") fitImage();
+      else if (k === "1") actualSize();
+      else if (k === "r" && state.plotted) renderActivePlot(false);
+      else if (k === "[" && state.historyIndex > 0) jumpHistory(state.historyIndex - 1);
+      else if (k === "]" && state.historyIndex < state.history.length - 1) jumpHistory(state.historyIndex + 1);
+    });
 
     const vp = $("canvasViewport");
     vp.addEventListener("wheel", (e) => {
@@ -1191,9 +1614,12 @@
       const y = e.clientY - rect.top;
       if (state.mode === "select" || e.shiftKey) {
         state.selectStart = { x, y };
+        state.selectExact = Boolean(e.altKey);
         const box = $("selectionBox");
         box.style.left = `${x}px`; box.style.top = `${y}px`; box.style.width = "0px"; box.style.height = "0px";
+        box.classList.toggle("exact", state.selectExact);
         box.classList.remove("hidden");
+        if (state.selectExact) setStatus("Exact selection (Alt/Option)");
       } else {
         state.drag = { x: e.clientX, y: e.clientY, ox: state.offsetX, oy: state.offsetY };
         vp.classList.add("dragging");
@@ -1211,7 +1637,9 @@
         return;
       }
       if (state.selectStart) {
+        state.selectExact = Boolean(e.altKey);
         const box = $("selectionBox");
+        box.classList.toggle("exact", state.selectExact);
         box.style.left = `${Math.min(x, state.selectStart.x)}px`;
         box.style.top = `${Math.min(y, state.selectStart.y)}px`;
         box.style.width = `${Math.abs(x - state.selectStart.x)}px`;
@@ -1255,8 +1683,11 @@
       }
       if (state.selectStart && state.plotted?.render?.map_bbox && state.plotted.render.dims_cm) {
         const start = state.selectStart;
+        const exact = Boolean(e.altKey || state.selectExact);
         state.selectStart = null;
+        state.selectExact = false;
         $("selectionBox").classList.add("hidden");
+        $("selectionBox").classList.remove("exact");
         const rect = vp.getBoundingClientRect();
         const end = { x: e.clientX - rect.left, y: e.clientY - rect.top };
         if (Math.abs(end.x - start.x) < 10 || Math.abs(end.y - start.y) < 10) return;
@@ -1277,6 +1708,7 @@
               projection: state.plotted.render.resolved_config.projection,
               dims_cm: state.plotted.render.dims_cm,
               gmt_conf: state.plotted.render.resolved_config.gmt_conf,
+              exact,
             });
             if (res.region) await applySubregion(res.region);
           } catch (err) { showError(err.message); }

@@ -15,15 +15,18 @@
 
     <div class="toolbar-group toolbar-center">
       <div class="segmented" role="group" aria-label="Interaction mode">
-        <button id="modePanBtn" class="seg-btn active" type="button" title="Pan mode">Pan</button>
-        <button id="modeSelectBtn" class="seg-btn" type="button" title="Box select drill-down">Select</button>
+        <button id="modePanBtn" class="seg-btn active" type="button" title="Pan mode (P) — Shift-drag to select, Alt/Option for exact bounds">Pan</button>
+        <button id="modeSelectBtn" class="seg-btn" type="button" title="Box select drill-down (S) — snaps outward; hold Alt/Option for exact bounds">Select</button>
       </div>
 
       <div class="dropdown">
         <button id="polarMenuBtn" class="btn" type="button" disabled>Polar</button>
         <div id="polarMenu" class="menu hidden">
           <button type="button" data-polar="0,360,60,90,S0/90/15c,Arctic 60N-90N">Arctic (60°N–90°N)</button>
+          <button type="button" data-polar="0,360,70,90,S0/90/15c,High Arctic 70N-90N">High Arctic (70°N–90°N)</button>
+          <hr>
           <button type="button" data-polar="0,360,-90,-60,S0/-90/15c,Antarctic 60S-90S">Antarctic (60°S–90°S)</button>
+          <button type="button" data-polar="0,360,-90,-70,S0/-90/15c,High Antarctic 70S-90S">High Antarctic (70°S–90°S)</button>
         </div>
       </div>
 
@@ -38,7 +41,11 @@
       <div class="dropdown">
         <button id="exportMenuBtn" class="btn" type="button" disabled>Export</button>
         <div id="exportMenu" class="menu menu-right hidden">
-          <button type="button" id="quickExportBtn">Quick Export PNG (Instant)</button>
+          <button type="button" id="copyImageBtn">Copy Current Image</button>
+          <hr>
+          <button type="button" data-quick-export="png">Quick Export PNG (Instant)</button>
+          <button type="button" data-quick-export="jpg">Quick Export JPEG (Instant)</button>
+          <button type="button" data-quick-export="tif">Quick Export TIFF (Instant)</button>
           <hr>
           <button type="button" data-export="png">Publication PNG (300 DPI)</button>
           <button type="button" data-export="pdf">Publication PDF</button>
@@ -96,7 +103,10 @@
 
       <div class="sidebar-footer">
         <span id="fileCount">0 files</span>
-        <span id="gmtBadge"></span>
+        <span class="footer-right">
+          <span id="gmtBadge"></span>
+          <button id="stopServerBtn" class="stop-btn" type="button" title="Stop backend server">Stop</button>
+        </span>
       </div>
     </aside>
 
@@ -171,15 +181,22 @@
       <div class="modal-head">
         <div>
           <h3>GMT Modern Mode Script</h3>
-          <p class="muted small">Reproducible standalone Bash script for the active plot.</p>
+          <p class="muted small">Edit options and apply back to the plot, or run the full script in Bash.</p>
         </div>
         <div class="modal-actions">
           <button id="scriptCopyBtn" class="btn" type="button">Copy</button>
           <button id="scriptDownloadBtn" class="btn" type="button">Download .sh</button>
-          <button id="scriptCloseBtn" class="btn" type="button">Done</button>
         </div>
       </div>
-      <pre id="scriptText" class="code-view"></pre>
+      <textarea id="scriptText" class="code-editor" spellcheck="false"></textarea>
+      <div id="scriptError" class="modal-error hidden"></div>
+      <div class="modal-foot">
+        <button id="scriptCloseBtn" class="btn" type="button">Close</button>
+        <div class="modal-actions">
+          <button id="scriptRunBtn" class="btn" type="button">Run in Bash</button>
+          <button id="scriptApplyBtn" class="btn btn-primary" type="button">Apply &amp; Render</button>
+        </div>
+      </div>
     </div>
   </div>
 
