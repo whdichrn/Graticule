@@ -50,9 +50,10 @@ _LOGIN_HTML = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Graticule — Sign In</title>
-<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
-<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+<link rel="shortcut icon" href="/favicon.ico?v=0.9.0">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=0.9.0">
+<link rel="icon" type="image/png" sizes="64x64" href="/static/favicon-64.png?v=0.9.0">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=0.9.0">
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
@@ -170,17 +171,21 @@ class GraticuleWebServer:
                 body: bytes,
                 content_type: str,
                 extra_headers: Optional[List[Tuple[str, str]]] = None,
+                cache_control: str = "no-store",
             ) -> None:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cache-Control", cache_control)
                 if extra_headers:
                     for key, value in extra_headers:
                         self.send_header(key, value)
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(body)
+
+            def do_HEAD(self) -> None:  # noqa: N802
+                self.do_GET()
 
             def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
                 raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
@@ -272,9 +277,19 @@ class GraticuleWebServer:
                     if path == "/favicon.ico":
                         ico_file = STATIC_DIR / "favicon.ico"
                         if ico_file.is_file():
-                            self._send_bytes(200, ico_file.read_bytes(), "image/x-icon")
+                            self._send_bytes(
+                                200,
+                                ico_file.read_bytes(),
+                                "image/x-icon",
+                                cache_control="public, max-age=86400",
+                            )
                         else:
-                            self._send_bytes(200, (STATIC_DIR / "favicon-32.png").read_bytes(), "image/png")
+                            self._send_bytes(
+                                200,
+                                (STATIC_DIR / "favicon-32.png").read_bytes(),
+                                "image/png",
+                                cache_control="public, max-age=86400",
+                            )
                         return
 
                     if path.startswith("/static/"):
@@ -287,7 +302,17 @@ class GraticuleWebServer:
                             self._send_error_json(404, "Not found.")
                             return
                         ctype, _ = mimetypes.guess_type(target.name)
-                        self._send_bytes(200, target.read_bytes(), ctype or "application/octet-stream")
+                        cache_hdr = (
+                            "public, max-age=86400"
+                            if name.startswith(("favicon", "apple-touch-icon"))
+                            else "no-store"
+                        )
+                        self._send_bytes(
+                            200,
+                            target.read_bytes(),
+                            ctype or "application/octet-stream",
+                            cache_control=cache_hdr,
+                        )
                         return
 
                     if path == "/api/bootstrap":

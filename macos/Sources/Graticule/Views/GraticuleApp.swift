@@ -175,7 +175,7 @@ struct GraticuleApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Graticule") { AboutView.show() }
-                Button("What's New…") { WhatsNewView.show() }
+                Button("What's New…") { WhatsNewView.show(tab: .whatsNew) }
                 Divider()
                 Button("Install 'graticule' Command…") {
                     let alert = NSAlert()
@@ -305,6 +305,12 @@ struct GraticuleApp: App {
                     post(.toggleInspector)
                 }
                 .keyboardShortcut("i", modifiers: [.command, .option])
+            }
+
+            CommandGroup(replacing: .help) {
+                Button("Graticule Quick Guide…") {
+                    WhatsNewView.show(tab: .guide)
+                }
             }
         }
 

@@ -31,18 +31,25 @@ DATASET_CACHE_LIMIT = 32
 
 
 def load_release_notes(version: Optional[str] = None) -> Dict[str, Any]:
-    """Load single-source release notes from graticule/releases.json."""
+    """Load single-source release notes and quick guide from graticule/releases.json."""
     notes_path = Path(__file__).resolve().parent.parent / "releases.json"
+    entries: list = []
+    guide: list = []
     try:
         raw = json.loads(notes_path.read_text(encoding="utf-8"))
-        entries = raw if isinstance(raw, list) else []
+        if isinstance(raw, dict):
+            entries = raw.get("releases") if isinstance(raw.get("releases"), list) else []
+            guide = raw.get("guide") if isinstance(raw.get("guide"), list) else []
+        elif isinstance(raw, list):
+            entries = raw
     except Exception:
         entries = []
+        guide = []
     target_ver = version or SERVER_VERSION
     current = next((e for e in entries if isinstance(e, dict) and e.get("version") == target_ver), None)
     if current is None and entries and isinstance(entries[0], dict):
         current = entries[0]
-    return {"current": current, "releases": entries}
+    return {"current": current, "releases": entries, "guide": guide}
 
 
 def _cleanup_stale_temp_dirs(max_age_sec: float = 86400.0) -> None:

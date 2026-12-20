@@ -4,15 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Graticule</title>
-  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
-  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
-  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
+  <link rel="shortcut icon" href="/favicon.ico?v=0.9.0">
+  <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=0.9.0">
+  <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon-64.png?v=0.9.0">
+  <link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=0.9.0">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <header class="toolbar">
     <div class="toolbar-group toolbar-left">
-      <button id="brandTitle" class="brand brand-btn" type="button" title="What's New in Graticule">Graticule</button>
+      <button id="brandTitle" class="brand brand-btn" type="button" title="What's New &amp; Quick Guide">Graticule</button>
       <span id="headerTitle" class="header-title"></span>
     </div>
 
@@ -215,7 +216,7 @@
       <div class="modal-foot">
         <div class="modal-actions">
           <button id="envResetBtn" class="btn" type="button">Reset to Auto</button>
-          <button id="envWhatsNewBtn" class="btn" type="button">What's New…</button>
+          <button id="envWhatsNewBtn" class="btn" type="button">Quick Guide…</button>
         </div>
         <div class="modal-actions">
           <button id="envApplyBtn" class="btn btn-primary" type="button">Apply</button>
@@ -259,9 +260,20 @@
           <button id="whatsNewCloseBtn" class="btn btn-primary" type="button">Continue</button>
         </div>
       </div>
-      <div class="modal-body">
-        <div id="whatsNewSubtitle" class="whats-new-subtitle"></div>
-        <ul id="whatsNewList" class="whats-new-list"></ul>
+      <div class="whats-new-tabs" role="tablist" aria-label="Release notes and quick guide">
+        <div class="segmented" role="group">
+          <button id="whatsNewTabBtn" class="seg-btn active" type="button" role="tab" aria-selected="true">What's New</button>
+          <button id="quickGuideTabBtn" class="seg-btn" type="button" role="tab" aria-selected="false">Quick Guide</button>
+        </div>
+      </div>
+      <div class="modal-body whats-new-body">
+        <div id="whatsNewPane" role="tabpanel">
+          <div id="whatsNewSubtitle" class="whats-new-subtitle"></div>
+          <ul id="whatsNewList" class="whats-new-list"></ul>
+        </div>
+        <div id="quickGuidePane" class="hidden" role="tabpanel">
+          <div id="quickGuideContent" class="guide-content"></div>
+        </div>
       </div>
     </div>
   </div>

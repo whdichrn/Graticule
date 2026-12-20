@@ -1,15 +1,46 @@
-[
-  {
-    "version": "0.9.0",
-    "date": "2026-12-21",
-    "title": "Server-First Architecture, Full WebUI & HPC/Slurm Support",
-    "highlights": [
-      "Single HTTP server core powering both the native macOS GUI and the offline 3-pane WebUI via the unified `graticule [TARGET]` CLI (`--web`, `--serve`, and `ssh host:/path`).",
-      "Built-in SSH connector with SHA-256 incremental backend sync, cached remote Python detection, `--gmt` / `--remote-init` flags, and a live Server Environment dialog.",
-      "Automatic Slurm compute-node offloading for large datasets (>1 GiB) with managed process-group cancellation on shutdown and configurable close-backend behavior.",
-      "Natural dataset extent cleaning and outward box-selection snapping (`Option/Alt`-drag for exact unsnapped bounds; `Command`-drag to open in a new tab on macOS).",
-      "Full WebUI parity: editable GMT Script editor (`Apply & Render` / `Run in Bash`), central meridian controls, 3-state Color Range, nested HDF5 groups, Quick Export PNG/JPEG/TIFF, and keyboard shortcuts.",
-      "Unified `Files` and `Datasets` sidebars across GUI and WebUI, full CDL metadata with 1D coordinates, and proper multi-line attribute rendering."
-    ]
-  }
-]
+{
+  "releases": [
+    {
+      "version": "0.9.0",
+      "date": "2026-12-21",
+      "title": "WebUI, Built-In SSH & Smoother Map Exploration",
+      "highlights": [
+        "Open local files, directories, or remote SSH targets straight from your terminal with `graticule [TARGET]`, in either the macOS app or your browser (`--web`).",
+        "Built-in SSH connection for browsing and plotting large datasets directly on remote servers without downloading them first, plus optional Slurm support for >1 GiB grids.",
+        "Cleaner coordinates and smarter box selection: dragged subregions snap outward to tidy bounds (hold **Option/Alt** for exact coordinates, or **Command** on macOS to open in a new tab).",
+        "Full browser parity with the macOS app, including the editable **GMT Script** editor, central meridian controls, **Color Range** modes, nested HDF5 groups, and **Quick Export** (PNG, JPEG, TIFF).",
+        "Unified **Files** and **Datasets** sidebars with quick CDL inspection (including 1D coordinates) and properly formatted multi-line metadata.",
+        "Configure GMT paths and Slurm settings directly from the bottom-left status badge in both the macOS app and WebUI."
+      ]
+    }
+  ],
+  "guide": [
+    {
+      "heading": "Using Graticule from the Shell",
+      "items": [
+        "Install the CLI once from the macOS menu: **Graticule → Install 'graticule' Command…**.",
+        "Open a local dataset or folder in the desktop app: `graticule data.nc` or `graticule ./models`.",
+        "Launch the browser interface instead: `graticule --web data.nc` (or `graticule --web ./models`).",
+        "Start a standalone browser session without auto-opening a window: `graticule --serve --port 8765 ./models`."
+      ]
+    },
+    {
+      "heading": "Connecting to Remote SSH Servers",
+      "items": [
+        "Browse and plot directly on a remote host from your shell: `graticule user@host:/path/to/data` (add `--web` to open it in a browser).",
+        "In the macOS app, press **⇧⌘K** (or choose **File → Connect to Remote Server…**) to open a remote SSH session in its own window or tab.",
+        "If the remote host needs a custom environment or module, pass `--gmt /path/to/gmt`, `--python /path/to/python`, or `--remote-init \"module load gmt\"`.",
+        "Click the GMT status badge in the bottom-left footer anytime to adjust the GMT executable path or Slurm settings on the active server."
+      ]
+    },
+    {
+      "heading": "Map Interaction & Shortcuts",
+      "items": [
+        "**Pan / Select**: press **P** for Pan and **S** for Box Select (or **Shift**-drag while panning to zoom into a subregion).",
+        "**Exact or New-Tab Select**: hold **Option/Alt** while dragging to keep exact unsnapped coordinates; on macOS, hold **Command** while dragging to open the region in a new tab.",
+        "**Quick View Controls**: press **0** (or **⌘0**) to Fit, **1** (or **⌘1**) for 1:1 actual size, **R** (or **⌘R**) to re-render, and **[** / **]** to step through region history.",
+        "**Instant Export & Copy**: choose **Quick Export** (PNG, JPEG, TIFF) for immediate downloads, or press **⌘⇧C** to copy the current rendered image."
+      ]
+    }
+  ]
+}

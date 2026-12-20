@@ -945,23 +945,68 @@
 
 
   function renderReleaseText(text) {
-    return escapeHtml(text).replace(/`([^`]+)`/g, "<code>$1</code>");
+    return escapeHtml(text)
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   }
 
-  function openWhatsNewModal(releaseNotes = null) {
+  function switchWhatsNewTab(tab = "whatsNew") {
+    const isGuide = tab === "guide";
+    const notes = state.bootstrap?.release_notes || {};
+    const entry = notes.current || (notes.releases && notes.releases[0]) || null;
+    const ver = entry?.version || state.bootstrap?.version || "";
+    $("whatsNewTabBtn")?.classList.toggle("active", !isGuide);
+    $("whatsNewTabBtn")?.setAttribute("aria-selected", String(!isGuide));
+    $("quickGuideTabBtn")?.classList.toggle("active", isGuide);
+    $("quickGuideTabBtn")?.setAttribute("aria-selected", String(isGuide));
+    $("whatsNewPane")?.classList.toggle("hidden", isGuide);
+    $("quickGuidePane")?.classList.toggle("hidden", !isGuide);
+    if (isGuide) {
+      $("whatsNewTitle").textContent = "Graticule Quick Guide";
+      $("whatsNewMeta").textContent = ver ? `Getting started with v${ver}` : "Getting started";
+    } else if (entry) {
+      $("whatsNewTitle").textContent = `What's New in Graticule ${entry.version || ""}`.trim();
+      $("whatsNewMeta").textContent = entry.date ? `Released ${entry.date}` : "";
+    }
+  }
+
+  function openWhatsNewModal(releaseNotes = null, initialTab = "whatsNew") {
     const notes = releaseNotes || state.bootstrap?.release_notes || {};
     const entry = notes.current || (notes.releases && notes.releases[0]) || null;
-    if (!entry) return;
-    $("whatsNewTitle").textContent = `What's New in Graticule ${entry.version || ""}`.trim();
-    $("whatsNewMeta").textContent = entry.date ? `Released ${entry.date}` : "";
-    $("whatsNewSubtitle").textContent = entry.title || "";
-    const list = $("whatsNewList");
-    list.innerHTML = "";
-    for (const item of (entry.highlights || [])) {
-      const li = document.createElement("li");
-      li.innerHTML = renderReleaseText(item);
-      list.appendChild(li);
+    const guide = Array.isArray(notes.guide) ? notes.guide : [];
+    if (!entry && !guide.length) return;
+    if (entry) {
+      $("whatsNewSubtitle").textContent = entry.title || "";
+      const list = $("whatsNewList");
+      list.innerHTML = "";
+      for (const item of (entry.highlights || [])) {
+        const li = document.createElement("li");
+        li.innerHTML = renderReleaseText(item);
+        list.appendChild(li);
+      }
     }
+    const guideHost = $("quickGuideContent");
+    if (guideHost) {
+      guideHost.innerHTML = "";
+      for (const sec of guide) {
+        const section = document.createElement("section");
+        section.className = "guide-section";
+        const heading = document.createElement("h4");
+        heading.className = "guide-heading";
+        heading.textContent = sec.heading || "";
+        section.appendChild(heading);
+        const ul = document.createElement("ul");
+        ul.className = "guide-list";
+        for (const item of (sec.items || [])) {
+          const li = document.createElement("li");
+          li.innerHTML = renderReleaseText(item);
+          ul.appendChild(li);
+        }
+        section.appendChild(ul);
+        guideHost.appendChild(section);
+      }
+    }
+    switchWhatsNewTab(initialTab === "guide" || !entry ? "guide" : "whatsNew");
     $("whatsNewModal").classList.remove("hidden");
   }
 
@@ -979,7 +1024,7 @@
     if (!ver || !entry) return;
     let seen = "";
     try { seen = localStorage.getItem("graticule.lastSeenVersion") || ""; } catch (_) {}
-    if (seen !== ver) openWhatsNewModal(boot.release_notes);
+    if (seen !== ver) openWhatsNewModal(boot.release_notes, "whatsNew");
   }
 
   Object.assign(G, {
@@ -1002,6 +1047,7 @@
     populateEnvModal,
     openEnvModal,
     applyEnvSettings,
+    switchWhatsNewTab,
     openWhatsNewModal,
     closeWhatsNewModal,
     maybeShowWhatsNew,

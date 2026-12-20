@@ -27,6 +27,7 @@
     updateEnvBadge,
     openEnvModal,
     applyEnvSettings,
+    switchWhatsNewTab,
     openWhatsNewModal,
     closeWhatsNewModal,
     maybeShowWhatsNew,
@@ -472,8 +473,10 @@
     $("envCloseBtn").onclick = () => $("envModal").classList.add("hidden");
     $("envApplyBtn").onclick = () => applyEnvSettings(false);
     $("envResetBtn").onclick = () => applyEnvSettings(true);
-    $("brandTitle")?.addEventListener("click", () => openWhatsNewModal());
-    $("envWhatsNewBtn")?.addEventListener("click", () => { $("envModal").classList.add("hidden"); openWhatsNewModal(); });
+    $("brandTitle")?.addEventListener("click", () => openWhatsNewModal(null, "whatsNew"));
+    $("envWhatsNewBtn")?.addEventListener("click", () => { $("envModal").classList.add("hidden"); openWhatsNewModal(null, "guide"); });
+    $("whatsNewTabBtn")?.addEventListener("click", () => switchWhatsNewTab("whatsNew"));
+    $("quickGuideTabBtn")?.addEventListener("click", () => switchWhatsNewTab("guide"));
     $("whatsNewCloseBtn")?.addEventListener("click", () => closeWhatsNewModal());
 
     $("stopServerBtn").onclick = async () => {

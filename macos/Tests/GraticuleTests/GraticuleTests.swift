@@ -1087,6 +1087,39 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(cfgWithExplicitHost.shortRootName, "models")
     }
 
+    func testReleaseBundleDecoding() throws {
+        let json = """
+        {
+          "releases": [
+            {
+              "version": "0.9.0",
+              "date": "2026-12-21",
+              "title": "WebUI & SSH",
+              "highlights": ["Open with `graticule`."]
+            }
+          ],
+          "guide": [
+            {
+              "heading": "Using Graticule from the Shell",
+              "items": ["Run `graticule --web data.nc`."]
+            }
+          ]
+        }
+        """
+        let bundle = try ReleaseBundle.decode(from: Data(json.utf8))
+        XCTAssertEqual(bundle.releases.count, 1)
+        XCTAssertEqual(bundle.releases.first?.version, "0.9.0")
+        XCTAssertEqual(bundle.guide.count, 1)
+        XCTAssertEqual(bundle.guide.first?.heading, "Using Graticule from the Shell")
+
+        let legacyJSON = """
+        [{"version": "0.8.3", "date": "2026-01-01", "title": "Legacy", "highlights": ["Old note"]}]
+        """
+        let legacyBundle = try ReleaseBundle.decode(from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyBundle.releases.first?.version, "0.8.3")
+        XCTAssertTrue(legacyBundle.guide.isEmpty)
+    }
+
     @MainActor
     private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
         if let result = view as? T, matching(result) { return result }

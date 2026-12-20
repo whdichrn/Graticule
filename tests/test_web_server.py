@@ -123,19 +123,51 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert b"whatsNewModal" in combined_js
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
 
-        # Favicon (ICO, PNG, Apple touch icon, SVG) & release notes metadata
+        # Favicon (HEAD/GET ICO, PNG 32/64, Apple touch icon, cacheable headers, no SVG link)
+        fav_head = _req(f"{base}/favicon.ico", method="HEAD")
+        assert fav_head.status == 200
+        assert fav_head.headers.get("Content-Type") == "image/x-icon"
+        assert "max-age=" in fav_head.headers.get("Cache-Control", "")
+        assert "no-store" not in fav_head.headers.get("Cache-Control", "")
+        assert fav_head.read() == b""
+
         fav_resp = _req(f"{base}/favicon.ico")
         assert fav_resp.headers.get("Content-Type") == "image/x-icon"
+        assert "max-age=" in fav_resp.headers.get("Cache-Control", "")
         assert fav_resp.read()[:4] == b"\x00\x00\x01\x00"
+
         fav32_resp = _req(f"{base}/static/favicon-32.png")
         assert fav32_resp.headers.get("Content-Type") == "image/png"
+        assert "max-age=" in fav32_resp.headers.get("Cache-Control", "")
         assert fav32_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        fav64_resp = _req(f"{base}/static/favicon-64.png")
+        assert fav64_resp.headers.get("Content-Type") == "image/png"
+        assert "max-age=" in fav64_resp.headers.get("Cache-Control", "")
+        assert fav64_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+
         touch_resp = _req(f"{base}/static/apple-touch-icon.png")
         assert touch_resp.headers.get("Content-Type") == "image/png"
+        assert "max-age=" in touch_resp.headers.get("Cache-Control", "")
         assert touch_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+
+        login_html = _req(f"{base}/").read().decode("utf-8")
+        index_html = _req(f"{base}/", headers=tok_hdr).read().decode("utf-8")
+        assert "favicon.svg" not in login_html
+        assert "favicon.svg" not in index_html
+        assert "favicon-64.png?v=" in login_html
+        assert "favicon-64.png?v=" in index_html
+
         rel = boot["result"].get("release_notes", {})
         assert rel.get("current", {}).get("version") == boot["result"]["version"]
-        assert rel.get("current", {}).get("highlights")
+        highlights = rel.get("current", {}).get("highlights") or []
+        assert highlights
+        joined_hl = " ".join(highlights)
+        assert "SHA-256" not in joined_hl
+        assert "process-group" not in joined_hl
+        guide = rel.get("guide") or []
+        assert len(guide) == 3
+        assert all(sec.get("heading") and sec.get("items") for sec in guide)
 
         # Node vm runtime smoke test: verifies zero missing globals & What's New first-load toggle
         import shutil
@@ -151,10 +183,11 @@ function runLoad(initialSeen) {
   const store = new Map();
   if (initialSeen) store.set("graticule.lastSeenVersion", initialSeen);
   function makeEl(id = "") {
-    const classes = new Set(id === "whatsNewModal" || id === "errorBanner" ? ["hidden"] : []);
+    const classes = new Set(id === "whatsNewModal" || id === "errorBanner" || id === "quickGuidePane" ? ["hidden"] : []);
     return {
       id, textContent: "", innerHTML: "", value: "", checked: false, disabled: false,
       style: { setProperty() {} }, dataset: {}, children: [], scrollWidth: 0, scrollLeft: 0,
+      listeners: {},
       classList: {
         add(c) { classes.add(c); },
         remove(c) { classes.delete(c); },
@@ -165,10 +198,11 @@ function runLoad(initialSeen) {
           return on;
         },
       },
-      addEventListener() {}, removeEventListener() {}, setAttribute() {},
+      addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+      removeEventListener() {}, setAttribute() {},
       appendChild(child) { this.children.push(child); return child; },
       querySelector() { return makeEl(); }, querySelectorAll() { return []; },
-      focus() {}, click() {},
+      focus() {}, click() { for (const fn of (this.listeners.click || [])) fn(); },
     };
   }
   const getEl = (id) => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };
@@ -216,6 +250,20 @@ function runLoad(initialSeen) {
   }
   if (!first.getEl("whatsNewTitle").textContent.includes(boot.version)) {
     throw new Error("Unexpected whatsNewTitle: " + first.getEl("whatsNewTitle").textContent);
+  }
+  if (first.getEl("quickGuideContent").children.length !== 3) {
+    throw new Error("Expected 3 Quick Guide sections, got " + first.getEl("quickGuideContent").children.length);
+  }
+  first.getEl("quickGuideTabBtn").click();
+  if (first.getEl("quickGuidePane").classList.contains("hidden") || !first.getEl("whatsNewPane").classList.contains("hidden")) {
+    throw new Error("Expected Quick Guide tab click to toggle panes");
+  }
+  if (!first.getEl("whatsNewTitle").textContent.includes("Quick Guide")) {
+    throw new Error("Unexpected Quick Guide title: " + first.getEl("whatsNewTitle").textContent);
+  }
+  first.getEl("whatsNewTabBtn").click();
+  if (first.getEl("whatsNewPane").classList.contains("hidden") || !first.getEl("quickGuidePane").classList.contains("hidden")) {
+    throw new Error("Expected What's New tab click to toggle back");
   }
 
   const second = runLoad(boot.version);
