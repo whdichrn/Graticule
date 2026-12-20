@@ -134,6 +134,9 @@ struct DatasetSidebarView: View {
             .frame(maxWidth: .infinity)
             .background(.bar)
         }
+        .onChange(of: workspace.revealFilesBrowserToken) { _ in
+            isFilesExpanded = true
+        }
     }
 }
 

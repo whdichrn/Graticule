@@ -157,9 +157,6 @@ struct WorkspaceWindowView: View {
         .sheet(isPresented: $workspace.showRemoteConnectSheet) {
             RemoteConnectionSheet(workspace: workspace)
         }
-        .sheet(isPresented: $workspace.showRemoteFileBrowser) {
-            RemoteFileBrowserSheet(workspace: workspace, targetSessionID: sessionID)
-        }
         .sheet(isPresented: Binding(
             get: { session.structureSheetDatasetPath != nil },
             set: { presented in

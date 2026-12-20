@@ -173,12 +173,6 @@ struct RemoteConnectionSheet: View {
                 Spacer()
             }
             HStack(spacing: 8) {
-                Button("Browse Remote Files…") {
-                    dismiss()
-                    workspace.showRemoteFileBrowser = true
-                }
-                .controlSize(.small)
-
                 Button("Open Web UI") {
                     NSWorkspace.shared.open(remote.webURL)
                 }
