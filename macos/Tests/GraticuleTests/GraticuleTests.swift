@@ -1004,6 +1004,53 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testLocalHandoffAndRememberedBrowseDir() throws {
+        let localPayload = CLIHandoffPayload(
+            baseURL: "http://127.0.0.1:9123",
+            token: "tok",
+            label: "models",
+            rootDir: "/tmp/models",
+            initialFiles: [],
+            isRemote: false
+        )
+        let ws = WorkspaceManager(isPrimaryLocal: false, ownsRPC: false)
+        _ = try AppWorkspaceRegistry.configureWorkspaceForHandoff(localPayload, workspace: ws)
+        XCTAssertNil(ws.remoteConnection)
+        XCTAssertEqual(ws.localRootDir, "/tmp/models")
+        XCTAssertEqual(ws.browseRootDir, "/tmp/models")
+
+        defer {
+            if let key = ws.browserPersistenceKey {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        ws.rememberBrowsedDir("/tmp/models/sub")
+        XCTAssertEqual(ws.resolvedInitialBrowseDir(), "/tmp/models/sub")
+
+        // Out-of-root saved directory must be ignored and fall back to root
+        ws.lastBrowsedDir = "/etc"
+        if let key = ws.browserPersistenceKey {
+            UserDefaults.standard.set("/etc", forKey: key)
+        }
+        XCTAssertEqual(ws.resolvedInitialBrowseDir(), "/tmp/models")
+
+        // Remote handoff keeps remoteConnection set and clears localRootDir
+        let remotePayload = CLIHandoffPayload(
+            baseURL: "http://127.0.0.1:9124",
+            token: "rtok",
+            label: "cluster:/data",
+            rootDir: "/data",
+            initialFiles: [],
+            isRemote: true
+        )
+        let rws = WorkspaceManager(isPrimaryLocal: false, ownsRPC: false)
+        _ = try AppWorkspaceRegistry.configureWorkspaceForHandoff(remotePayload, workspace: rws)
+        XCTAssertNotNil(rws.remoteConnection)
+        XCTAssertNil(rws.localRootDir)
+        XCTAssertEqual(rws.browseRootDir, "/data")
+    }
+
+    @MainActor
     private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
         if let result = view as? T, matching(result) { return result }
         for child in view.subviews {

@@ -90,7 +90,7 @@ fi
 echo "== Packaging $APP_BUNDLE"
 SDK_VERSION="$(xcrun --show-sdk-version)"
 rm -rf "$APP_BUNDLE"
-mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/backend/graticule"
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources/python/graticule"
 
 stamp_binary() {
     local target="$1"
@@ -120,7 +120,7 @@ xcrun strip -S "$APP_BUNDLE/Contents/MacOS/Graticule"
 
 # Bundle Python backend inside the .app so portable releases run without cloning the repo
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '.DS_Store' \
-    "$REPO_ROOT/graticule/" "$APP_BUNDLE/Contents/Resources/backend/graticule/"
+    "$REPO_ROOT/graticule/" "$APP_BUNDLE/Contents/Resources/python/graticule/"
 
 # Bundle the `graticule` CLI launcher script inside the app bundle
 mkdir -p "$APP_BUNDLE/Contents/Resources/bin"
@@ -143,12 +143,12 @@ if [[ -d "$ICON_BUNDLE" ]] && xcrun --find actool >/dev/null 2>&1; then
 fi
 
 if [[ -f "$APP_BUNDLE/Contents/Resources/Graticule.icns" ]]; then
-    cp "$APP_BUNDLE/Contents/Resources/Graticule.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+    :
 elif [[ -d "$ICON_BUNDLE" && -x "$ICTOOL_BIN" ]]; then
     TMP_ICON_WORK="$(mktemp -d)"
     "$ICTOOL_BIN" "$ICON_BUNDLE" --export-image --output-file "$TMP_ICON_WORK/base.png" \
         --platform macOS --rendition Default --width 512 --height 512 --scale 2 --design-generation 27 >/dev/null
-    ICONSET_DIR="$TMP_ICON_WORK/AppIcon.iconset"
+    ICONSET_DIR="$TMP_ICON_WORK/Graticule.iconset"
     mkdir -p "$ICONSET_DIR"
     sips -z 16 16     "$TMP_ICON_WORK/base.png" --out "$ICONSET_DIR/icon_16x16.png" >/dev/null
     sips -z 32 32     "$TMP_ICON_WORK/base.png" --out "$ICONSET_DIR/icon_16x16@2x.png" >/dev/null
@@ -160,12 +160,12 @@ elif [[ -d "$ICON_BUNDLE" && -x "$ICTOOL_BIN" ]]; then
     sips -z 512 512   "$TMP_ICON_WORK/base.png" --out "$ICONSET_DIR/icon_256x256@2x.png" >/dev/null
     sips -z 512 512   "$TMP_ICON_WORK/base.png" --out "$ICONSET_DIR/icon_512x512.png" >/dev/null
     cp "$TMP_ICON_WORK/base.png" "$ICONSET_DIR/icon_512x512@2x.png"
-    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+    iconutil -c icns "$ICONSET_DIR" -o "$APP_BUNDLE/Contents/Resources/Graticule.icns"
     rm -rf "$TMP_ICON_WORK"
 else
-    TMP_ICONSET="$(mktemp -d)/AppIcon.iconset"
+    TMP_ICONSET="$(mktemp -d)/Graticule.iconset"
     swift "$SCRIPT_DIR/make_icon.swift" "$TMP_ICONSET"
-    iconutil -c icns "$TMP_ICONSET" -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+    iconutil -c icns "$TMP_ICONSET" -o "$APP_BUNDLE/Contents/Resources/Graticule.icns"
     rm -rf "$(dirname "$TMP_ICONSET")"
 fi
 

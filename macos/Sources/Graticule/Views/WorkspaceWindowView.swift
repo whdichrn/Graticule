@@ -257,6 +257,9 @@ struct WorkspaceWindowView: View {
         if let remote = workspace.remoteConnection {
             return "Graticule — \(remote.label)"
         }
+        if let dir = workspace.localRootDir, !dir.isEmpty {
+            return "Graticule — \(URL(fileURLWithPath: dir).lastPathComponent)"
+        }
         return "Graticule"
     }
 

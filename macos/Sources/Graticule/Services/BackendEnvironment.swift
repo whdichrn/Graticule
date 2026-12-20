@@ -310,6 +310,7 @@ final class BackendEnvironment: ObservableObject {
             env["GRATICULE_ROOT"] ?? "",
             env["GMT_PANOPLY_ROOT"] ?? "",
             (info["GraticuleSourceRoot"] as? String) ?? "",
+            Bundle.main.resourceURL?.appendingPathComponent("python").path ?? "",
             Bundle.main.resourceURL?.appendingPathComponent("backend").path ?? "",
         ]
         for candidate in explicitCandidates where !candidate.isEmpty && isValidRoot(candidate) {

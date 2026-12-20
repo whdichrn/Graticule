@@ -36,6 +36,8 @@ else
     PLIST_ROOT="$(read_plist_key GraticuleSourceRoot)"
     if [[ -n "$PLIST_ROOT" && -f "$PLIST_ROOT/graticule/web/server.py" ]]; then
         BACKEND_ROOT="$PLIST_ROOT"
+    elif [[ -f "$APP_CONTENTS/Resources/python/graticule/web/server.py" ]]; then
+        BACKEND_ROOT="$APP_CONTENTS/Resources/python"
     elif [[ -f "$APP_CONTENTS/Resources/backend/graticule/web/server.py" ]]; then
         BACKEND_ROOT="$APP_CONTENTS/Resources/backend"
     fi

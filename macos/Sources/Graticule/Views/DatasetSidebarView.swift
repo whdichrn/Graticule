@@ -9,6 +9,11 @@ struct DatasetSidebarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            if workspace.browseRootDir != nil {
+                SidebarFileBrowserView(workspace: workspace, session: session)
+                Divider()
+            }
+
             if !workspace.datasets.isEmpty {
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass")

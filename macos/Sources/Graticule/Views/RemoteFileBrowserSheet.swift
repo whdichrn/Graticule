@@ -9,8 +9,15 @@ struct RemoteFileBrowserSheet: View {
     @State private var parentDir: String?
     @State private var entries: [RemoteFileEntry] = []
     @State private var selectedPaths: Set<String> = []
+    @State private var filterText: String = ""
     @State private var isLoading = false
     @State private var errorMessage: String?
+
+    private var filteredEntries: [RemoteFileEntry] {
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return entries }
+        return entries.filter { $0.name.lowercased().contains(q) }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -44,14 +51,44 @@ struct RemoteFileBrowserSheet: View {
                 .disabled(parentDir == nil || isLoading)
                 .help("Go to parent folder")
 
-                Text(currentDir.isEmpty ? (workspace.remoteConnection?.rootDir ?? "/") : currentDir)
-                    .font(.caption.monospaced())
-                    .lineLimit(1)
-                    .truncationMode(.head)
+                if let root = workspace.browseRootDir, !currentDir.isEmpty {
+                    FileBrowserBreadcrumbs(rootDir: root, currentDir: currentDir) { target in
+                        Task { await load(dir: target) }
+                    }
                     .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text(currentDir.isEmpty ? (workspace.remoteConnection?.rootDir ?? "/") : currentDir)
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                        .truncationMode(.head)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    TextField("Filter files…", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .font(.caption)
+                    if !filterText.isEmpty {
+                        Button {
+                            filterText = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .frame(width: 150)
+                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
 
                 Button {
-                    Task { await load(dir: currentDir.isEmpty ? nil : currentDir) }
+                    Task { await load(dir: currentDir.isEmpty ? workspace.resolvedInitialBrowseDir() : currentDir) }
                 } label: {
                     Image(systemName: "arrow.clockwise")
                 }
@@ -81,13 +118,13 @@ struct RemoteFileBrowserSheet: View {
                 }
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if entries.isEmpty {
-                Text("No supported datasets in this folder.")
+            } else if filteredEntries.isEmpty {
+                Text(entries.isEmpty ? "No supported datasets in this folder." : "No matching files.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(entries, selection: $selectedPaths) { entry in
+                List(filteredEntries, selection: $selectedPaths) { entry in
                     HStack(spacing: 8) {
                         Image(systemName: entry.isDir ? "folder.fill" : "doc.text")
                             .foregroundStyle(entry.isDir ? Color.accentColor : .secondary)
@@ -132,7 +169,7 @@ struct RemoteFileBrowserSheet: View {
         }
         .frame(minWidth: 560, idealWidth: 620, minHeight: 400, idealHeight: 460)
         .task {
-            await load(dir: nil)
+            await load(dir: workspace.resolvedInitialBrowseDir())
         }
     }
 
@@ -152,6 +189,7 @@ struct RemoteFileBrowserSheet: View {
             currentDir = listing.dir
             parentDir = listing.parent
             entries = listing.entries
+            workspace.rememberBrowsedDir(listing.dir)
         } catch {
             errorMessage = error.localizedDescription
         }

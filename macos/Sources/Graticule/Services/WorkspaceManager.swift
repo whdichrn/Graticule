@@ -458,7 +458,7 @@ final class AppWorkspaceRegistry: ObservableObject {
         let ws = WorkspaceManager(rpc: RPCClient(), isPrimaryLocal: false, ownsRPC: true)
         let config = try await ws.sshManager.connect(profile: profile, sourceRoot: sourceRoot, onProgress: onProgress)
         registerWorkspace(ws)
-        await ws.activateRemote(config, showBrowser: true)
+        await ws.activateRemote(config, showBrowser: false)
         _ = ws.openWorkspace(.window)
         return ws
     }
@@ -489,9 +489,41 @@ final class AppWorkspaceRegistry: ObservableObject {
             remotePID: nil
         )
         registerWorkspace(ws)
-        await ws.activateRemote(finalConfig, showBrowser: true)
+        await ws.activateRemote(finalConfig, showBrowser: false)
         _ = ws.openWorkspace(.window)
         return ws
+    }
+
+    static func configureWorkspaceForHandoff(_ payload: CLIHandoffPayload, workspace ws: WorkspaceManager) throws -> RemoteConnectionConfig {
+        guard let baseURL = URL(string: payload.baseURL) else {
+            throw RPCError.invalidResponse("Invalid handoff base_url: \(payload.baseURL)")
+        }
+        let webURL: URL = {
+            if let token = payload.token, !token.isEmpty,
+               var wc = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                wc.queryItems = [URLQueryItem(name: "token", value: token)]
+                if let built = wc.url { return built }
+            }
+            return baseURL
+        }()
+        let config = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: payload.token,
+            label: payload.label,
+            rootDir: payload.rootDir,
+            webURL: webURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        if payload.isRemote {
+            ws.localRootDir = nil
+            ws.remoteConnection = config
+        } else {
+            ws.remoteConnection = nil
+            ws.localRootDir = payload.initialFiles.isEmpty ? payload.rootDir : nil
+        }
+        return config
     }
 
     static func consumeHandoffURL(_ url: URL) throws -> CLIHandoffPayload {
@@ -514,34 +546,22 @@ final class AppWorkspaceRegistry: ObservableObject {
         }
         do {
             let payload = try Self.consumeHandoffURL(url)
-            guard let baseURL = URL(string: payload.baseURL) else {
-                throw RPCError.invalidResponse("Invalid handoff base_url: \(payload.baseURL)")
-            }
-            let webURL: URL = {
-                if let token = payload.token, !token.isEmpty,
-                   var wc = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
-                    wc.queryItems = [URLQueryItem(name: "token", value: token)]
-                    if let built = wc.url { return built }
-                }
-                return baseURL
-            }()
-            let config = RemoteConnectionConfig(
-                baseURL: baseURL,
-                token: payload.token,
-                label: payload.label,
-                rootDir: payload.rootDir,
-                webURL: webURL,
-                isSSHManaged: false,
-                sshHost: nil,
-                remotePID: nil
-            )
             let ws = WorkspaceManager(rpc: RPCClient(), isPrimaryLocal: false, ownsRPC: true)
+            let config = try Self.configureWorkspaceForHandoff(payload, workspace: ws)
             registerWorkspace(ws)
             Task {
-                await ws.activateRemote(config, showBrowser: payload.initialFiles.isEmpty)
-                let session = ws.openWorkspace(.window)
-                if !payload.initialFiles.isEmpty {
-                    await ws.openRemotePaths(payload.initialFiles, preferredSessionID: session.id)
+                if payload.isRemote {
+                    await ws.activateRemote(config, showBrowser: false)
+                    let session = ws.openWorkspace(.window)
+                    if !payload.initialFiles.isEmpty {
+                        await ws.openRemotePaths(payload.initialFiles, preferredSessionID: session.id)
+                    }
+                } else {
+                    await ws.attachLocalHTTPServer(config)
+                    let session = ws.openWorkspace(.window)
+                    if !payload.initialFiles.isEmpty {
+                        await ws.openFiles(payload.initialFiles.map { URL(fileURLWithPath: $0) }, preferredSessionID: session.id)
+                    }
                 }
             }
         } catch {
@@ -600,11 +620,55 @@ final class WorkspaceManager: ObservableObject {
     @Published var isDownloadingCNBorder = false
     @Published var cnBorderError: String?
     @Published var remoteConnection: RemoteConnectionConfig?
+    @Published var localRootDir: String?
+    @Published var lastBrowsedDir: String?
     @Published var showRemoteConnectSheet = false
     @Published var showRemoteFileBrowser = false
     @Published var isConnectingRemote = false
     @Published var remoteStatusMessage: String?
     @Published var remoteConnectError: String?
+
+    var browseRootDir: String? {
+        remoteConnection?.rootDir ?? localRootDir
+    }
+
+    var browserPersistenceKey: String? {
+        if let remote = remoteConnection {
+            return "Graticule.lastDir.\(remote.label)"
+        }
+        if let localRoot = localRootDir, !localRoot.isEmpty {
+            return "Graticule.lastDir.local.\(localRoot)"
+        }
+        return nil
+    }
+
+    func resolvedInitialBrowseDir() -> String? {
+        guard let root = browseRootDir, !root.isEmpty else { return nil }
+        let normalizedRoot = URL(fileURLWithPath: root).standardizedFileURL.path
+        func isInsideRoot(_ candidate: String) -> Bool {
+            let norm = URL(fileURLWithPath: candidate).standardizedFileURL.path
+            return norm == normalizedRoot || norm.hasPrefix(normalizedRoot.hasSuffix("/") ? normalizedRoot : "\(normalizedRoot)/")
+        }
+        if let mem = lastBrowsedDir, isInsideRoot(mem) {
+            return mem
+        }
+        if let key = browserPersistenceKey,
+           let saved = UserDefaults.standard.string(forKey: key),
+           isInsideRoot(saved) {
+            lastBrowsedDir = saved
+            return saved
+        }
+        return root
+    }
+
+    func rememberBrowsedDir(_ dir: String) {
+        let trimmed = dir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lastBrowsedDir = trimmed
+        if let key = browserPersistenceKey {
+            UserDefaults.standard.set(trimmed, forKey: key)
+        }
+    }
 
     var openWindowHandler: ((UUID) -> Void)?
     private var tabWindows: [UUID: NSWindow] = [:]
@@ -788,8 +852,17 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func activateRemote(_ config: RemoteConnectionConfig, showBrowser: Bool = true) async {
+    func attachLocalHTTPServer(_ config: RemoteConnectionConfig) async {
+        remoteConnection = nil
+        didStartBackend = true
+        await rpc.configureRemote(config)
+        await pingBackend()
+        await refreshCNBorderStatus()
+    }
+
+    func activateRemote(_ config: RemoteConnectionConfig, showBrowser: Bool = false) async {
         resetLoadedDatasetsForBackendSwitch()
+        localRootDir = nil
         remoteConnection = config
         didStartBackend = true
         await rpc.configureRemote(config)
@@ -1050,6 +1123,9 @@ final class WorkspaceManager: ObservableObject {
         panel.message = "Select NetCDF, HDF, or GMT Grid files"
         panel.allowedContentTypes = FileAssociationManager.supportedExtensions.compactMap {
             FileAssociationManager.utType(forExtension: $0)
+        }
+        if let dir = localRootDir, !dir.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: dir, isDirectory: true)
         }
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
