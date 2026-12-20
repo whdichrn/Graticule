@@ -48,6 +48,17 @@
     <string>__DEFAULT_PYTHON__</string>
     <key>GraticuleDefaultGMT</key>
     <string>__DEFAULT_GMT__</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>io.graticule.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>graticule</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>

@@ -84,10 +84,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let fileURLs = args
-            .filter { !$0.hasPrefix("-") }
+            .filter { !$0.hasPrefix("-") && !$0.hasPrefix("graticule://") }
             .map { URL(fileURLWithPath: $0).standardizedFileURL }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
-        WorkspaceManager.shared.handleIncomingURLs(fileURLs)
+        AppWorkspaceRegistry.shared.handleLocalFileURLs(fileURLs)
+        for raw in args where raw.hasPrefix("graticule://") {
+            if let url = URL(string: raw) {
+                AppWorkspaceRegistry.shared.handleGraticuleURL(url)
+            }
+        }
     }
 
     private var toolbarMenuMonitor: Any?
@@ -103,15 +108,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        WorkspaceManager.shared.handleIncomingURLs(urls)
-        if application.isRunning { showPendingWorkspace() }
+        let handoffs = urls.filter { $0.scheme == "graticule" }
+        let files = urls.filter(\.isFileURL)
+        if !files.isEmpty {
+            AppWorkspaceRegistry.shared.handleLocalFileURLs(files)
+            if application.isRunning { showPendingWorkspace() }
+        }
+        for url in handoffs {
+            AppWorkspaceRegistry.shared.handleGraticuleURL(url)
+        }
     }
 
     private func showPendingWorkspace() {
         DispatchQueue.main.async {
-            let workspace = WorkspaceManager.shared
+            let registry = AppWorkspaceRegistry.shared
+            registry.flushPendingHandoffsIfReady()
+            let workspace = registry.primaryLocal
             guard !workspace.pendingLaunchURLs.isEmpty, workspace.sessionOrder.isEmpty else { return }
-            workspace.openWindowHandler?(workspace.createOrClaimInitialSessionID())
+            registry.openWindowHandler?(workspace.createOrClaimInitialSessionID())
         }
     }
 
@@ -125,8 +139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let toolbarMenuMonitor { NSEvent.removeMonitor(toolbarMenuMonitor) }
-        WorkspaceManager.shared.sshManager.terminateImmediately()
-        WorkspaceManager.shared.rpc.terminateImmediately()
+        AppWorkspaceRegistry.shared.terminateAllImmediately()
     }
 }
 
@@ -139,13 +152,13 @@ struct GraticuleApp: App {
     var body: some Scene {
         // Finder can suppress the default window. Install the app-level action
         // before the first workspace view (and its task) exists.
-        let _ = WorkspaceManager.shared.openWindowHandler = { [openWindow] id in
+        let _ = AppWorkspaceRegistry.shared.openWindowHandler = { [openWindow] id in
             openWindow(id: "workspace", value: id)
         }
         WindowGroup(id: "workspace", for: UUID.self) { $sessionID in
             WorkspaceWindowView(sessionID: sessionID)
         } defaultValue: {
-            WorkspaceManager.shared.createOrClaimInitialSessionID()
+            AppWorkspaceRegistry.shared.primaryLocal.createOrClaimInitialSessionID()
         }
         .handlesExternalEvents(matching: [])
         .defaultSize(width: 1240, height: 820)
@@ -161,25 +174,27 @@ struct GraticuleApp: App {
                 .keyboardShortcut("o", modifiers: .command)
 
                 Button("Connect to Remote Server…") {
-                    WorkspaceManager.shared.showRemoteConnectSheet = true
+                    AppWorkspaceRegistry.shared.activeWorkspace(for: NSApp.keyWindow).showRemoteConnectSheet = true
                 }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
 
                 Button("Disconnect Remote Server") {
-                    Task { await WorkspaceManager.shared.disconnectRemote() }
+                    let active = AppWorkspaceRegistry.shared.activeWorkspace(for: NSApp.keyWindow)
+                    Task { await active.disconnectRemote() }
                 }
-                .disabled(WorkspaceManager.shared.remoteConnection == nil)
+                .disabled(AppWorkspaceRegistry.shared.activeWorkspace(for: NSApp.keyWindow).remoteConnection == nil)
 
                 Divider()
 
                 Button("New Window") {
-                    WorkspaceManager.shared.openWorkspace(.window)
+                    AppWorkspaceRegistry.shared.openNewLocalWindow()
                 }
                 .keyboardShortcut("n", modifiers: .command)
 
                 if WorkspaceDestination.preferred == .tab {
                     Button("New Tab") {
-                        WorkspaceManager.shared.openWorkspace(from: NSApp.keyWindow)
+                        let active = AppWorkspaceRegistry.shared.activeWorkspace(for: NSApp.keyWindow)
+                        active.openWorkspace(.tab, from: NSApp.keyWindow)
                     }
                     .keyboardShortcut("t", modifiers: .command)
                 }
@@ -270,12 +285,10 @@ struct GraticuleApp: App {
     }
 
     private func post(_ command: AppCommandKind) {
-        let workspace = WorkspaceManager.shared
-        let keySession = NSApp.keyWindow.flatMap { key in workspace.sessions.values.first { $0.window === key } }
-        let target = keySession?.id ?? focusedSessionID ?? workspace.activeSessionID ?? workspace.sessionOrder.first
+        let target = AppWorkspaceRegistry.shared.activeSessionID(for: NSApp.keyWindow, focused: focusedSessionID)
         guard let target else {
             if case .openDataset = command {
-                WorkspaceManager.shared.openFileDialog(in: nil)
+                AppWorkspaceRegistry.shared.activeWorkspace(for: NSApp.keyWindow).openFileDialog(in: nil)
             }
             return
         }

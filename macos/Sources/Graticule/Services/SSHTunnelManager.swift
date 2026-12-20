@@ -184,7 +184,7 @@ final class SSHTunnelManager: ObservableObject {
         if !trimmedRoot.isEmpty {
             return (trimmedHost, trimmedRoot)
         }
-        // Parse shorthand like "sgg:~/Workspace/data/models" or "user@host:/data".
+        // Parse shorthand like "user@host:/path/to/data" or "host:/data".
         if let colon = trimmedHost.firstIndex(of: ":"),
            colon != trimmedHost.startIndex,
            !trimmedHost.contains("://") {
@@ -429,18 +429,12 @@ final class SSHTunnelManager: ObservableObject {
         try await Task.detached(priority: .userInitiated) {
             let probeScript = """
             best_any=""
-            for py in \
-              "$HOME"/miniconda3/envs/*/bin/python \
-              "$HOME"/micromamba/envs/*/bin/python \
-              "$HOME"/anaconda3/envs/*/bin/python \
-              "$HOME"/mambaforge/envs/*/bin/python \
-              /data*/"$USER"/miniconda3/envs/*/bin/python \
-              /data*/"$USER"/micromamba/envs/*/bin/python \
-              /data*/"$USER"/anaconda3/envs/*/bin/python \
-              "$(command -v python3 2>/dev/null)" \
-              "$(command -v python 2>/dev/null)"
-            do
-              [ -n "$py" ] && [ -x "$py" ] || continue
+            seen=""
+            check_py() {
+              py="$1"
+              [ -n "$py" ] && [ -x "$py" ] || return 0
+              case " $seen " in *" $py "*) return 0 ;; esac
+              seen="$seen $py"
               if "$py" -B -c "import numpy, xarray, netCDF4" >/dev/null 2>&1; then
                 dir="$(dirname "$py")"
                 if [ -x "$dir/gmt" ]; then
@@ -451,6 +445,30 @@ final class SSHTunnelManager: ObservableObject {
                   best_any="$py"
                 fi
               fi
+            }
+
+            if [ -n "${CONDA_PREFIX:-}" ]; then
+              check_py "$CONDA_PREFIX/bin/python"
+            fi
+            for py in $(sh -lc 'command -v python3 2>/dev/null; command -v python 2>/dev/null' 2>/dev/null); do
+              check_py "$py"
+            done
+            if command -v conda >/dev/null 2>&1; then
+              cbase="$(conda info --base 2>/dev/null || true)"
+              if [ -n "$cbase" ]; then
+                for py in "$cbase"/envs/*/bin/python; do
+                  check_py "$py"
+                done
+              fi
+            fi
+            for py in \
+              "$HOME"/micromamba/envs/*/bin/python \
+              "$HOME"/miniforge3/envs/*/bin/python \
+              "$HOME"/miniconda3/envs/*/bin/python \
+              "$HOME"/anaconda3/envs/*/bin/python \
+              "$HOME"/mambaforge/envs/*/bin/python
+            do
+              check_py "$py"
             done
             if [ -n "$best_any" ]; then
               echo "$best_any"
@@ -509,7 +527,7 @@ final class SSHTunnelManager: ObservableObject {
         let pyQuoted = Self.shellQuote(pythonPath)
         let pyBinDir = Self.shellQuote(URL(fileURLWithPath: pythonPath).deletingLastPathComponent().path)
         let prefix = computePrefix.isEmpty ? "" : "\(computePrefix) "
-        let remoteCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\" \(pyQuoted) -B -m graticule serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)"
+        let remoteCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\" \(pyQuoted) -B -m graticule --serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)"
 
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")

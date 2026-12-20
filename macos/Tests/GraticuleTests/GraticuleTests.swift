@@ -560,7 +560,7 @@ final class GraticuleTests: XCTestCase {
         var opened: [UUID] = []
         workspace.openWindowHandler = { opened.append($0) }
         let parent = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
-        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        parent.tabbingIdentifier = workspace.tabbingIdentifier
         let first = workspace.openWorkspace(.window, from: parent)
         let second = workspace.openWorkspace(.window, from: parent)
         defer {
@@ -591,7 +591,7 @@ final class GraticuleTests: XCTestCase {
         defer { workspace.unregisterSession(id: session.id) }
         let parent = NSWindow(contentRect: NSRect(x: 80, y: 100, width: 1100, height: 700),
                               styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        parent.tabbingIdentifier = workspace.tabbingIdentifier
         let child = WorkspaceWindowView.makeTab(for: session, in: workspace, parent: parent)
         defer { child.contentViewController = nil }
         XCTAssertFalse(child.isVisible)
@@ -629,7 +629,7 @@ final class GraticuleTests: XCTestCase {
         let workspace = WorkspaceManager.shared
         let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 740),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
-        parent.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+        parent.tabbingIdentifier = workspace.tabbingIdentifier
         let sessions = [workspace.session(for: UUID()), workspace.session(for: UUID())]
         let tabs = sessions.map { WorkspaceWindowView.makeTab(for: $0, in: workspace, parent: parent) }
         defer {
@@ -826,9 +826,9 @@ final class GraticuleTests: XCTestCase {
 
     @MainActor
     func testSSHHostAndPathParsing() {
-        let shorthand = SSHTunnelManager.parseHostAndPath("sgg:~/Workspace/data/models", rootPath: "")
-        XCTAssertEqual(shorthand.host, "sgg")
-        XCTAssertEqual(shorthand.root, "~/Workspace/data/models")
+        let shorthand = SSHTunnelManager.parseHostAndPath("cluster.example:~/data/models", rootPath: "")
+        XCTAssertEqual(shorthand.host, "cluster.example")
+        XCTAssertEqual(shorthand.root, "~/data/models")
 
         let explicit = SSHTunnelManager.parseHostAndPath("user@hpc", rootPath: "/data/grids")
         XCTAssertEqual(explicit.host, "user@hpc")
@@ -860,9 +860,8 @@ final class GraticuleTests: XCTestCase {
             XCTFail("Could not locate graticule repo root from \(#filePath) or \(FileManager.default.currentDirectoryPath)")
             return
         }
-        let python = "/Users/ztjiang/micromamba/envs/dev/bin/python"
-        guard FileManager.default.isExecutableFile(atPath: python) else {
-            throw XCTSkip("Dev Python not available")
+        guard let python = BackendEnvironment.detectPythonPath() else {
+            throw XCTSkip("Python runtime not available")
         }
 
         let tempDir = FileManager.default.temporaryDirectory
@@ -927,10 +926,58 @@ final class GraticuleTests: XCTestCase {
         await rpc.configureRemote(config)
         let info = try await rpc.ping()
         XCTAssertFalse(info.gmtVersion.isEmpty)
-        XCTAssertEqual(info.gmtBin, "remote")
+        XCTAssertFalse(info.gmtBin.isEmpty)
         let listing = try await rpc.listRemoteDirectory(path: nil)
         XCTAssertEqual(listing.dir, tempDir.path)
         await rpc.clearRemote()
+    }
+
+    @MainActor
+    func testWorkspaceIsolationAndOptionBTabbing() {
+        let localA = WorkspaceManager(isPrimaryLocal: false, ownsRPC: false)
+        let localB = WorkspaceManager(isPrimaryLocal: false, ownsRPC: false)
+        XCTAssertNotEqual(localA.id, localB.id)
+        XCTAssertNotEqual(localA.tabbingIdentifier, localB.tabbingIdentifier)
+
+        localA.datasets = [DatasetMeta(
+            filePath: "/tmp/a.nc",
+            fileName: "a.nc",
+            dimensions: [:],
+            dimensionCoords: [:],
+            globalAttrs: [],
+            variables: []
+        )]
+        XCTAssertEqual(localA.datasets.count, 1)
+        XCTAssertTrue(localB.datasets.isEmpty)
+    }
+
+    @MainActor
+    func testCLIHandoffURLConsumesAndRemovesFile() throws {
+        let fileURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graticule_handoff_test_\(UUID().uuidString).json")
+        let json = """
+        {
+          "base_url": "http://127.0.0.1:9999",
+          "token": "abc123",
+          "label": "cluster:/data",
+          "root_dir": "/data",
+          "initial_files": ["/data/grid.nc"],
+          "is_remote": true
+        }
+        """
+        try Data(json.utf8).write(to: fileURL)
+        var components = URLComponents()
+        components.scheme = "graticule"
+        components.host = "open"
+        components.queryItems = [URLQueryItem(name: "handoff", value: fileURL.path)]
+        let url = try XCTUnwrap(components.url)
+
+        let payload = try AppWorkspaceRegistry.consumeHandoffURL(url)
+        XCTAssertEqual(payload.baseURL, "http://127.0.0.1:9999")
+        XCTAssertEqual(payload.token, "abc123")
+        XCTAssertEqual(payload.initialFiles, ["/data/grid.nc"])
+        XCTAssertTrue(payload.isRemote)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     @MainActor

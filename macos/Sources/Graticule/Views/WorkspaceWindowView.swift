@@ -13,13 +13,12 @@ struct WorkspaceWindowView: View {
     @State private var showScriptSheet = false
     @State private var isDropTargeted = false
 
-    init(sessionID: UUID, workspace: WorkspaceManager = .shared) {
+    init(sessionID: UUID, workspace: WorkspaceManager? = nil) {
+        let owner = workspace ?? AppWorkspaceRegistry.shared.workspace(forSession: sessionID)
         self.sessionID = sessionID
-        self.workspace = workspace
-        self.session = workspace.session(for: sessionID)
+        self.workspace = owner
+        self.session = owner.session(for: sessionID)
     }
-
-    static let tabbingIdentifier = "GraticuleWorkspace"
 
     static var separateTitleRow: Bool {
         if #available(macOS 26.0, *) { return false }
@@ -42,7 +41,7 @@ struct WorkspaceWindowView: View {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: true)
         window.isReleasedWhenClosed = false
-        window.tabbingIdentifier = parent.tabbingIdentifier
+        window.tabbingIdentifier = workspace.tabbingIdentifier
         window.tabbingMode = .preferred
         window.title = "Graticule"
         session.window = window
@@ -139,7 +138,7 @@ struct WorkspaceWindowView: View {
 
             if !inspectorHostsActions { trailingActions }
         }
-        .background(WorkspaceWindowBridge(session: session, toolbarPreference: toolbarPreference))
+        .background(WorkspaceWindowBridge(workspace: workspace, session: session, toolbarPreference: toolbarPreference))
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }
@@ -242,12 +241,21 @@ struct WorkspaceWindowView: View {
     }
 
     private var windowTitle: String {
+        let prefix: String = {
+            if let remote = workspace.remoteConnection {
+                return "[\(remote.sshHost ?? remote.label)] "
+            }
+            return ""
+        }()
         if let varName = session.variableName, let path = session.datasetPath {
             let fileName = URL(fileURLWithPath: path).lastPathComponent
             if session.regionHistory.isDrilledDown, let label = session.regionHistory.current?.label {
-                return "\(varName) — \(fileName) · \(label)"
+                return "\(prefix)\(varName) — \(fileName) · \(label)"
             }
-            return "\(varName) — \(fileName)"
+            return "\(prefix)\(varName) — \(fileName)"
+        }
+        if let remote = workspace.remoteConnection {
+            return "Graticule — \(remote.label)"
         }
         return "Graticule"
     }
@@ -373,22 +381,25 @@ final class WorkspaceToolbarPreference: ObservableObject {
 }
 
 private struct WorkspaceWindowBridge: NSViewRepresentable {
+    let workspace: WorkspaceManager
     let session: PlotSession
     let toolbarPreference: WorkspaceToolbarPreference
 
     func makeNSView(context: Context) -> WindowObserver {
-        WindowObserver(session: session, toolbarPreference: toolbarPreference)
+        WindowObserver(workspace: workspace, session: session, toolbarPreference: toolbarPreference)
     }
 
     func updateNSView(_ view: WindowObserver, context: Context) {}
 
     final class WindowObserver: NSView {
+        private let workspace: WorkspaceManager
         private let session: PlotSession
         private weak var observedWindow: NSWindow?
         private let toolbarPreference: WorkspaceToolbarPreference
         private var toolbarObservation: NSKeyValueObservation?
 
-        init(session: PlotSession, toolbarPreference: WorkspaceToolbarPreference) {
+        init(workspace: WorkspaceManager, session: PlotSession, toolbarPreference: WorkspaceToolbarPreference) {
+            self.workspace = workspace
             self.session = session
             self.toolbarPreference = toolbarPreference
             super.init(frame: .zero)
@@ -405,7 +416,8 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
                 window.toolbarStyle = .expanded
             }
             session.window = window
-            window.tabbingIdentifier = WorkspaceWindowView.tabbingIdentifier
+            // Option B: strictly scope native tab groups to the owning backend workspace.
+            window.tabbingIdentifier = workspace.tabbingIdentifier
             window.tabbingMode = WorkspaceDestination.preferred == .tab ? .preferred : .disallowed
             toolbarObservation = window.observe(\.toolbar, options: [.initial]) { [weak self] window, _ in
                 MainActor.assumeIsolated {
@@ -422,15 +434,16 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
         @objc private func becameKey() {
             if let toolbar = window?.toolbar { toolbarPreference.restore(on: toolbar) }
             let id = session.id
+            let owner = workspace
             Task { @MainActor in
-                let workspace = WorkspaceManager.shared
-                if workspace.sessions[id] != nil { workspace.activeSessionID = id }
+                if owner.sessions[id] != nil { owner.activeSessionID = id }
             }
         }
 
         @objc private func willClose() {
             let id = session.id
-            Task { @MainActor in WorkspaceManager.shared.unregisterSession(id: id) }
+            let owner = workspace
+            Task { @MainActor in owner.unregisterSession(id: id) }
         }
     }
 }

@@ -6,7 +6,7 @@ import AppKit
 final class LegacyToolbarMenu: NSObject {
     static func handle(_ event: NSEvent) -> NSEvent? {
         guard event.type == .rightMouseDown || event.modifierFlags.contains(.control),
-              let window = event.window, window.tabbingIdentifier == WorkspaceWindowView.tabbingIdentifier,
+              let window = event.window, window.tabbingIdentifier.hasPrefix("GraticuleWorkspace"),
               let toolbar = window.toolbar, toolbar.isVisible,
               let content = window.contentView,
               isToolbarPoint(event.locationInWindow, in: window) else { return event }

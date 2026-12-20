@@ -1,11 +1,6 @@
 import Darwin
 import Foundation
 
-private final class UncheckedSendableBox<T>: @unchecked Sendable {
-    let value: T
-    init(_ value: T) { self.value = value }
-}
-
 enum RPCError: LocalizedError, Sendable {
     case missingPython
     case missingSourceRoot
@@ -20,7 +15,7 @@ enum RPCError: LocalizedError, Sendable {
         case .missingSourceRoot:
             return "graticule Python source directory was not found. Configure Source Root in Settings (⌘,)."
         case .processNotRunning(let detail):
-            return "Backend process stopped: \(detail)"
+            return "Backend server stopped: \(detail)"
         case .invalidResponse(let detail):
             return "Invalid backend response: \(detail)"
         case .serverError(let detail):
@@ -29,70 +24,77 @@ enum RPCError: LocalizedError, Sendable {
     }
 }
 
-private struct RPCEnvelope: Decodable {
-    let id: Int?
-    let ok: Bool
-    let result: AnyDecodable?
-    let error: String?
-}
+private struct LocalReadyPayload: Decodable, Sendable {
+    let host: String
+    let port: Int
+    let token: String?
+    let rootDir: String
 
-private struct AnyDecodable: Decodable {
-    let rawData: Data
-
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        let value = try Self.decodeValue(from: container)
-        self.rawData = try JSONSerialization.data(withJSONObject: value, options: [])
-    }
-
-    private static func decodeValue(from container: SingleValueDecodingContainer) throws -> Any {
-        if container.decodeNil() {
-            return NSNull()
-        }
-        if let boolVal = try? container.decode(Bool.self) {
-            return boolVal
-        }
-        if let intVal = try? container.decode(Int.self) {
-            return intVal
-        }
-        if let doubleVal = try? container.decode(Double.self) {
-            return doubleVal
-        }
-        if let strVal = try? container.decode(String.self) {
-            return strVal
-        }
-        if let arrVal = try? container.decode([AnyDecodableValue].self) {
-            return arrVal.map(\.value)
-        }
-        if let dictVal = try? container.decode([String: AnyDecodableValue].self) {
-            return dictVal.mapValues(\.value)
-        }
-        return NSNull()
+    enum CodingKeys: String, CodingKey {
+        case host
+        case port
+        case token
+        case rootDir = "root_dir"
     }
 }
 
-private struct AnyDecodableValue: Decodable {
-    let value: Any
+private final class StderrTailBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
 
-    init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            value = NSNull()
-        } else if let b = try? container.decode(Bool.self) {
-            value = b
-        } else if let i = try? container.decode(Int.self) {
-            value = i
-        } else if let d = try? container.decode(Double.self) {
-            value = d
-        } else if let s = try? container.decode(String.self) {
-            value = s
-        } else if let arr = try? container.decode([AnyDecodableValue].self) {
-            value = arr.map(\.value)
-        } else if let dict = try? container.decode([String: AnyDecodableValue].self) {
-            value = dict.mapValues(\.value)
-        } else {
-            value = NSNull()
+    func append(_ chunk: Data) {
+        let text = String(decoding: chunk, as: UTF8.self)
+        lock.lock()
+        for line in text.split(separator: "\n") {
+            lines.append(String(line))
         }
+        if lines.count > 80 {
+            lines.removeFirst(lines.count - 80)
+        }
+        lock.unlock()
+    }
+
+    var summary: String {
+        lock.lock()
+        let tail = lines.suffix(8).joined(separator: "\n")
+        lock.unlock()
+        return tail.isEmpty ? "Check Python/GMT configuration in Settings." : tail
+    }
+}
+
+private final class LocalReadyWaiter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var finished = false
+    private var pending = Data()
+    private let continuation: CheckedContinuation<LocalReadyPayload, Error>
+
+    init(_ continuation: CheckedContinuation<LocalReadyPayload, Error>) {
+        self.continuation = continuation
+    }
+
+    func finish(_ result: Result<LocalReadyPayload, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        lock.unlock()
+        continuation.resume(with: result)
+    }
+
+    func consumeLines(from chunk: Data) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        pending.append(chunk)
+        var lines: [String] = []
+        while let nl = pending.firstIndex(of: 0x0A) {
+            var lineSlice = pending[pending.startIndex..<nl]
+            if lineSlice.last == 0x0D { lineSlice = lineSlice.dropLast() }
+            lines.append(String(decoding: lineSlice, as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...nl)
+        }
+        return lines
     }
 }
 
@@ -103,80 +105,70 @@ actor RPCClient {
     }
 
     private var mode: Mode = .local
-    private var process: Process?
-    private var stdinPipe: Pipe?
+    private var localProcess: Process?
+    private var localConfig: RemoteConnectionConfig?
+    private var localOutHandle: FileHandle?
+    private var localErrHandle: FileHandle?
+    private var launchConfig: (python: String, gmt: String?, root: String)?
+
     private let terminationLock = NSLock()
     private nonisolated(unsafe) var liveProcess: Process?
-    private nonisolated(unsafe) var liveStdinPipe: Pipe?
-    private nonisolated(unsafe) var liveRemotePreviewDir: URL?
-    private var remotePreviewDir: URL?
+    private nonisolated(unsafe) var livePreviewDir: URL?
+    private var previewDir: URL?
+
     private let urlSession: URLSession = {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.timeoutIntervalForRequest = 300
         cfg.timeoutIntervalForResource = 300
         return URLSession(configuration: cfg)
     }()
-    private var stdoutTask: Task<Void, Never>?
-    private var stderrTask: Task<Void, Never>?
-    private var nextID: Int = 1
-    private var waiters: [Int: CheckedContinuation<Data, Error>] = [:]
-    private var stderrBuffer: [String] = []
-    private var launchConfig: (python: String, gmt: String?, root: String)?
 
     nonisolated func terminateImmediately() {
         terminationLock.lock()
         let proc = liveProcess
-        let pipe = liveStdinPipe
-        let previewDir = liveRemotePreviewDir
+        let dir = livePreviewDir
         liveProcess = nil
-        liveStdinPipe = nil
-        liveRemotePreviewDir = nil
+        livePreviewDir = nil
         terminationLock.unlock()
 
-        try? pipe?.fileHandleForWriting.close()
         if let proc, proc.isRunning {
             proc.terminate()
         }
-        if let previewDir {
-            try? FileManager.default.removeItem(at: previewDir)
-        }
-    }
-
-    private func setLiveHandles(process: Process?, stdinPipe: Pipe?) {
-        terminationLock.lock()
-        liveProcess = process
-        liveStdinPipe = stdinPipe
-        terminationLock.unlock()
-    }
-
-    private func setLiveRemotePreviewDir(_ dir: URL?) {
-        terminationLock.lock()
-        liveRemotePreviewDir = dir
-        terminationLock.unlock()
-    }
-
-    func configureRemote(_ config: RemoteConnectionConfig) async {
-        await shutdown()
-        cleanupRemotePreviews()
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("graticule_remote_previews_\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        remotePreviewDir = dir
-        setLiveRemotePreviewDir(dir)
-        mode = .remote(config)
-    }
-
-    func clearRemote() {
-        mode = .local
-        cleanupRemotePreviews()
-    }
-
-    private func cleanupRemotePreviews() {
-        if let dir = remotePreviewDir {
+        if let dir {
             try? FileManager.default.removeItem(at: dir)
         }
-        remotePreviewDir = nil
-        setLiveRemotePreviewDir(nil)
+    }
+
+    private func setLiveProcess(_ proc: Process?) {
+        terminationLock.lock()
+        liveProcess = proc
+        terminationLock.unlock()
+    }
+
+    private func setLivePreviewDir(_ dir: URL?) {
+        terminationLock.lock()
+        livePreviewDir = dir
+        terminationLock.unlock()
+    }
+
+    private func ensurePreviewDir() throws -> URL {
+        if let existing = previewDir {
+            return existing
+        }
+        let created = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graticule_previews_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
+        previewDir = created
+        setLivePreviewDir(created)
+        return created
+    }
+
+    private func cleanupPreviews() {
+        if let dir = previewDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        previewDir = nil
+        setLivePreviewDir(nil)
     }
 
     func configure(pythonPath: String?, gmtPath: String?, sourceRoot: String?) {
@@ -192,9 +184,30 @@ actor RPCClient {
         configure(pythonPath: pythonPath, gmtPath: gmtPath, sourceRoot: sourceRoot)
     }
 
-    private func ensureStarted() throws {
-        if let process, process.isRunning {
-            return
+    func configureRemote(_ config: RemoteConnectionConfig) async {
+        await shutdown()
+        cleanupPreviews()
+        _ = try? ensurePreviewDir()
+        mode = .remote(config)
+    }
+
+    func clearRemote() {
+        mode = .local
+        cleanupPreviews()
+    }
+
+    private func activeConfig() async throws -> RemoteConnectionConfig {
+        switch mode {
+        case .remote(let cfg):
+            return cfg
+        case .local:
+            return try await ensureLocalServerStarted()
+        }
+    }
+
+    private func ensureLocalServerStarted() async throws -> RemoteConnectionConfig {
+        if let proc = localProcess, proc.isRunning, let cfg = localConfig {
+            return cfg
         }
         guard let cfg = launchConfig else {
             if BackendEnvironment.detectPythonPath() == nil {
@@ -205,7 +218,13 @@ actor RPCClient {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: cfg.python)
-        proc.arguments = ["-B", "-m", "graticule.backend.rpc_server"]
+        proc.arguments = [
+            "-B", "-m", "graticule", "--serve",
+            "--host", "127.0.0.1",
+            "--port", "0",
+            "--root", "/",
+            "--json-startup"
+        ]
         proc.currentDirectoryURL = URL(fileURLWithPath: cfg.root)
 
         var env = ProcessInfo.processInfo.environment
@@ -219,173 +238,111 @@ actor RPCClient {
         env["PYTHONUNBUFFERED"] = "1"
         proc.environment = env
 
-        let inPipe = Pipe()
         let outPipe = Pipe()
         let errPipe = Pipe()
-        proc.standardInput = inPipe
+        proc.standardInput = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
 
-        stderrBuffer.removeAll()
+        let stderrBox = StderrTailBox()
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        localOutHandle = outHandle
+        localErrHandle = errHandle
 
-        proc.terminationHandler = { [weak self] terminated in
-            let status = terminated.terminationStatus
-            Task {
-                await self?.handleTermination(status: status)
+        errHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                return
             }
+            stderrBox.append(chunk)
         }
 
-        try proc.run()
-        self.process = proc
-        self.stdinPipe = inPipe
-        setLiveHandles(process: proc, stdinPipe: inPipe)
+        let ready: LocalReadyPayload = try await withCheckedThrowingContinuation { continuation in
+            let waiter = LocalReadyWaiter(continuation)
 
-        let outStream = Self.makeLineStream(from: outPipe.fileHandleForReading, label: "io.graticule.rpc.stdout")
-        stdoutTask = Task.detached(priority: .userInitiated) { [weak self] in
-            for await line in outStream {
-                await self?.handleLine(line)
-            }
-            await self?.handleEOF()
-        }
-
-        let errStream = Self.makeLineStream(from: errPipe.fileHandleForReading, label: "io.graticule.rpc.stderr")
-        stderrTask = Task.detached(priority: .utility) { [weak self] in
-            for await line in errStream {
-                await self?.appendStderr(line)
-            }
-        }
-    }
-
-    private nonisolated static func makeLineStream(from handle: FileHandle, label: String) -> AsyncStream<String> {
-        let (stream, continuation) = AsyncStream<String>.makeStream()
-        let box = UncheckedSendableBox(handle)
-        DispatchQueue(label: label).async {
-            let fileHandle = box.value
-            let fd = fileHandle.fileDescriptor
-            var buffer = [UInt8](repeating: 0, count: 8192)
-            var pending = Data()
-
-            while true {
-                let n = Darwin.read(fd, &buffer, buffer.count)
-                if n > 0 {
-                    pending.append(contentsOf: buffer[0..<n])
-                    while let nl = pending.firstIndex(of: 0x0A) {
-                        var lineSlice = pending[pending.startIndex..<nl]
-                        if lineSlice.last == 0x0D {
-                            lineSlice = lineSlice.dropLast()
+            outHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                    waiter.finish(.failure(RPCError.processNotRunning(stderrBox.summary)))
+                    return
+                }
+                for line in waiter.consumeLines(from: chunk) {
+                    if line.hasPrefix("GRATICULE_READY ") {
+                        let jsonText = String(line.dropFirst("GRATICULE_READY ".count))
+                        if let data = jsonText.data(using: .utf8),
+                           let parsed = try? JSONDecoder().decode(LocalReadyPayload.self, from: data) {
+                            waiter.finish(.success(parsed))
+                        } else {
+                            waiter.finish(.failure(RPCError.invalidResponse("Malformed startup JSON: \(jsonText)")))
                         }
-                        continuation.yield(String(decoding: lineSlice, as: UTF8.self))
-                        pending.removeSubrange(pending.startIndex...nl)
                     }
-                } else if n == 0 {
-                    if !pending.isEmpty {
-                        continuation.yield(String(decoding: pending, as: UTF8.self))
-                    }
-                    break
-                } else {
-                    if errno == EINTR {
-                        continue
-                    }
-                    break
                 }
             }
-            continuation.finish()
-        }
-        return stream
-    }
 
-    private func appendStderr(_ line: String) {
-        stderrBuffer.append(line)
-        if stderrBuffer.count > 80 {
-            stderrBuffer.removeFirst(stderrBuffer.count - 80)
-        }
-    }
-
-    private func handleLine(_ line: String) {
-        guard let data = line.data(using: .utf8) else { return }
-        guard let jsonObject = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let id = jsonObject["id"] as? Int else {
-            return
-        }
-        guard let waiter = waiters.removeValue(forKey: id) else { return }
-        let ok = (jsonObject["ok"] as? Bool) ?? false
-        if ok {
-            let resultObj = jsonObject["result"] ?? [String: Any]()
-            do {
-                let resultData = try JSONSerialization.data(withJSONObject: resultObj, options: [])
-                waiter.resume(returning: resultData)
-            } catch {
-                waiter.resume(throwing: RPCError.invalidResponse(error.localizedDescription))
+            proc.terminationHandler = { terminated in
+                let status = terminated.terminationStatus
+                waiter.finish(.failure(RPCError.processNotRunning("exit code \(status). \(stderrBox.summary)")))
             }
-        } else {
-            let message = (jsonObject["error"] as? String) ?? "Unknown backend error"
-            waiter.resume(throwing: RPCError.serverError(message))
-        }
-    }
 
-    private func handleEOF() {
-        failPending(reason: stderrSummary())
-    }
-
-    private func handleTermination(status: Int32) {
-        process = nil
-        stdinPipe = nil
-        setLiveHandles(process: nil, stdinPipe: nil)
-        failPending(reason: "exit code \(status). \(stderrSummary())")
-    }
-
-    private func stderrSummary() -> String {
-        let tail = stderrBuffer.suffix(8).joined(separator: "\n")
-        return tail.isEmpty ? "Check Python/GMT configuration in Settings." : tail
-    }
-
-    private func failPending(reason: String) {
-        let pending = waiters
-        waiters.removeAll()
-        for (_, waiter) in pending {
-            waiter.resume(throwing: RPCError.processNotRunning(reason))
-        }
-    }
-
-    private func callRaw(method: String, params: [String: Any] = [:]) async throws -> Data {
-        try ensureStarted()
-        guard let pipe = stdinPipe else {
-            throw RPCError.processNotRunning("stdin closed")
-        }
-        let reqID = nextID
-        nextID += 1
-
-        let payload: [String: Any] = [
-            "id": reqID,
-            "method": method,
-            "params": params
-        ]
-        var lineData = try JSONSerialization.data(withJSONObject: payload, options: [])
-        lineData.append(0x0A)
-
-        return try await withCheckedThrowingContinuation { continuation in
-            waiters[reqID] = continuation
             do {
-                try pipe.fileHandleForWriting.write(contentsOf: lineData)
+                try proc.run()
+                try? outPipe.fileHandleForWriting.close()
+                try? errPipe.fileHandleForWriting.close()
             } catch {
-                if let removed = waiters.removeValue(forKey: reqID) {
-                    removed.resume(throwing: RPCError.processNotRunning(error.localizedDescription))
-                }
+                waiter.finish(.failure(RPCError.processNotRunning(error.localizedDescription)))
+                return
+            }
+
+            DispatchQueue.global().asyncAfter(deadline: .now() + 20.0) {
+                waiter.finish(.failure(RPCError.processNotRunning("Startup timed out. \(stderrBox.summary)")))
             }
         }
+
+        // Stop retaining stdout reader lines once ready.
+        outHandle.readabilityHandler = nil
+        guard let baseURL = URL(string: "http://\(ready.host):\(ready.port)") else {
+            proc.terminate()
+            throw RPCError.invalidResponse("Invalid local server address \(ready.host):\(ready.port)")
+        }
+        let webURL: URL = {
+            if let token = ready.token, !token.isEmpty,
+               let full = URL(string: "\(baseURL.absoluteString)/?token=\(token)") {
+                return full
+            }
+            return baseURL
+        }()
+        let connection = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: ready.token,
+            label: "Local",
+            rootDir: ready.rootDir,
+            webURL: webURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        localProcess = proc
+        localConfig = connection
+        setLiveProcess(proc)
+        proc.terminationHandler = { [weak self] _ in
+            Task {
+                await self?.handleLocalTermination()
+            }
+        }
+        return connection
     }
 
-    private func call<Response: Decodable>(
-        method: String,
-        params: [String: Any] = [:],
-        as type: Response.Type = Response.self
-    ) async throws -> Response {
-        let data = try await callRaw(method: method, params: params)
-        do {
-            return try JSONDecoder().decode(Response.self, from: data)
-        } catch {
-            throw RPCError.invalidResponse("\(method): \(error.localizedDescription)")
-        }
+    private func handleLocalTermination() {
+        localProcess = nil
+        localConfig = nil
+        localOutHandle?.readabilityHandler = nil
+        localErrHandle?.readabilityHandler = nil
+        localOutHandle = nil
+        localErrHandle = nil
+        setLiveProcess(nil)
     }
 
     private static func encodeToDict<T: Encodable>(_ value: T) throws -> [String: Any] {
@@ -404,7 +361,7 @@ actor RPCClient {
         config: RemoteConnectionConfig
     ) async throws -> (Data, HTTPURLResponse) {
         guard let url = config.authorizedURL(path: path, query: query) else {
-            throw RPCError.invalidResponse("Invalid remote URL for \(path)")
+            throw RPCError.invalidResponse("Invalid server URL for \(path)")
         }
         var request = URLRequest(url: url)
         request.httpMethod = httpMethod
@@ -438,12 +395,12 @@ actor RPCClient {
         return try JSONSerialization.data(withJSONObject: resultObj, options: [])
     }
 
-    private func remoteGetJSON<Response: Decodable>(
+    private func getJSON<Response: Decodable>(
         path: String,
         query: [URLQueryItem] = [],
-        config: RemoteConnectionConfig,
         as type: Response.Type = Response.self
     ) async throws -> Response {
+        let config = try await activeConfig()
         let (data, http) = try await httpRequest(httpMethod: "GET", path: path, query: query, config: config)
         let payload = try unwrapEnvelope(data, status: http.statusCode, path: path)
         do {
@@ -453,22 +410,19 @@ actor RPCClient {
         }
     }
 
-    private func remotePostRaw(
-        path: String,
-        params: [String: Any],
-        config: RemoteConnectionConfig
-    ) async throws -> Data {
+    private func postRaw(path: String, params: [String: Any]) async throws -> (Data, RemoteConnectionConfig) {
+        let config = try await activeConfig()
         let (data, http) = try await httpRequest(httpMethod: "POST", path: path, jsonBody: params, config: config)
-        return try unwrapEnvelope(data, status: http.statusCode, path: path)
+        let payload = try unwrapEnvelope(data, status: http.statusCode, path: path)
+        return (payload, config)
     }
 
-    private func remotePostJSON<Response: Decodable>(
+    private func postJSON<Response: Decodable>(
         path: String,
         params: [String: Any],
-        config: RemoteConnectionConfig,
         as type: Response.Type = Response.self
     ) async throws -> Response {
-        let payload = try await remotePostRaw(path: path, params: params, config: config)
+        let (payload, _) = try await postRaw(path: path, params: params)
         do {
             return try JSONDecoder().decode(Response.self, from: payload)
         } catch {
@@ -476,7 +430,7 @@ actor RPCClient {
         }
     }
 
-    private func downloadRemotePreview(
+    private func downloadPreview(
         imageURLPath: String,
         previewID: String,
         config: RemoteConnectionConfig
@@ -485,17 +439,7 @@ actor RPCClient {
         guard (200...299).contains(http.statusCode) else {
             throw RPCError.serverError("Failed to download preview (HTTP \(http.statusCode))")
         }
-        let dir: URL
-        if let existing = remotePreviewDir {
-            dir = existing
-        } else {
-            let created = FileManager.default.temporaryDirectory
-                .appendingPathComponent("graticule_remote_previews_\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
-            remotePreviewDir = created
-            setLiveRemotePreviewDir(created)
-            dir = created
-        }
+        let dir = try ensurePreviewDir()
         let safeID = previewID.replacingOccurrences(of: "/", with: "_")
         let dest = dir.appendingPathComponent("\(safeID).png")
         try data.write(to: dest, options: .atomic)
@@ -503,50 +447,43 @@ actor RPCClient {
     }
 
     func listRemoteDirectory(path: String? = nil) async throws -> RemoteDirectoryListing {
-        guard case .remote(let config) = mode else {
-            throw RPCError.serverError("Not connected to a remote server.")
-        }
         var query: [URLQueryItem] = []
         if let path, !path.isEmpty {
             query.append(URLQueryItem(name: "dir", value: path))
         }
-        return try await remoteGetJSON(path: "/api/files", query: query, config: config)
+        return try await getJSON(path: "/api/files", query: query)
     }
 
     func ping() async throws -> ServerInfo {
-        if case .remote(let config) = mode {
-            struct BootstrapDTO: Decodable {
-                let version: String
-                let gmtVersion: String
-                let gsAvailable: Bool
-                let gsBin: String?
-                let python: String?
+        struct BootstrapDTO: Decodable {
+            let version: String
+            let gmtVersion: String
+            let gmtBin: String?
+            let gsAvailable: Bool
+            let gsBin: String?
+            let python: String?
 
-                enum CodingKeys: String, CodingKey {
-                    case version
-                    case gmtVersion = "gmt_version"
-                    case gsAvailable = "gs_available"
-                    case gsBin = "gs_bin"
-                    case python
-                }
+            enum CodingKeys: String, CodingKey {
+                case version
+                case gmtVersion = "gmt_version"
+                case gmtBin = "gmt_bin"
+                case gsAvailable = "gs_available"
+                case gsBin = "gs_bin"
+                case python
             }
-            let boot: BootstrapDTO = try await remoteGetJSON(path: "/api/bootstrap", config: config)
-            return ServerInfo(
-                version: boot.version,
-                gmtVersion: boot.gmtVersion,
-                gmtBin: "remote",
-                gsBin: boot.gsBin ?? (boot.gsAvailable ? "gs" : nil),
-                python: boot.python ?? "remote"
-            )
         }
-        return try await call(method: "ping")
+        let boot: BootstrapDTO = try await getJSON(path: "/api/bootstrap")
+        return ServerInfo(
+            version: boot.version,
+            gmtVersion: boot.gmtVersion,
+            gmtBin: boot.gmtBin ?? "remote",
+            gsBin: boot.gsBin ?? (boot.gsAvailable ? "gs" : nil),
+            python: boot.python ?? "remote"
+        )
     }
 
     func openDataset(path: String) async throws -> DatasetMeta {
-        if case .remote(let config) = mode {
-            return try await remotePostJSON(path: "/api/open_dataset", params: ["path": path], config: config)
-        }
-        return try await call(method: "open_dataset", params: ["path": path])
+        try await postJSON(path: "/api/open_dataset", params: ["path": path])
     }
 
     func recommendProjections(
@@ -568,11 +505,7 @@ actor RPCClient {
         if let region {
             params["region"] = region
         }
-        if case .remote(let config) = mode {
-            let wrapped: Wrapper = try await remotePostJSON(path: "/api/recommend_projections", params: params, config: config)
-            return wrapped.projections
-        }
-        let wrapped: Wrapper = try await call(method: "recommend_projections", params: params)
+        let wrapped: Wrapper = try await postJSON(path: "/api/recommend_projections", params: params)
         return wrapped.projections
     }
 
@@ -583,89 +516,77 @@ actor RPCClient {
         includeHover: Bool = true,
         canvasPixels: [Int]? = nil
     ) async throws -> RenderResult {
-        if case .remote(let remoteCfg) = mode {
-            if isExport, let outputPath {
-                let url = URL(fileURLWithPath: outputPath)
-                let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension.lowercased()
-                let params: [String: Any] = [
-                    "config": try Self.encodeToDict(config),
-                    "format": ext,
-                    "filename": url.lastPathComponent
-                ]
-                let (data, http) = try await httpRequest(httpMethod: "POST", path: "/api/export", jsonBody: params, config: remoteCfg)
-                guard (200...299).contains(http.statusCode) else {
-                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                       let msg = obj["error"] as? String {
-                        throw RPCError.serverError(msg)
-                    }
-                    throw RPCError.serverError("Remote export failed (HTTP \(http.statusCode))")
-                }
-                try data.write(to: url, options: .atomic)
-                return RenderResult(
-                    imagePath: outputPath,
-                    resolvedConfig: config,
-                    mapBbox: nil,
-                    dimsCm: nil,
-                    hoverGridSize: 0,
-                    hoverB64: nil,
-                    elapsedSec: 0
-                )
-            }
-
-            var params: [String: Any] = [
+        let serverCfg = try await activeConfig()
+        if isExport, let outputPath {
+            let url = URL(fileURLWithPath: outputPath)
+            let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension.lowercased()
+            let params: [String: Any] = [
                 "config": try Self.encodeToDict(config),
-                "include_hover": includeHover
+                "format": ext,
+                "filename": url.lastPathComponent
             ]
-            if let canvasPixels { params["canvas_pixels"] = canvasPixels }
-            let raw = try await remotePostRaw(path: "/api/render", params: params, config: remoteCfg)
-            struct RemoteRenderDTO: Decodable {
-                let previewId: String
-                let imageUrl: String
-                let resolvedConfig: PlotConfig
-                let mapBbox: [Double]?
-                let dimsCm: [Double]?
-                let hoverGridSize: Int
-                let hoverB64: String?
-                let elapsedSec: Double
-
-                enum CodingKeys: String, CodingKey {
-                    case previewId = "preview_id"
-                    case imageUrl = "image_url"
-                    case resolvedConfig = "resolved_config"
-                    case mapBbox = "map_bbox"
-                    case dimsCm = "dims_cm"
-                    case hoverGridSize = "hover_grid_size"
-                    case hoverB64 = "hover_b64"
-                    case elapsedSec = "elapsed_sec"
+            let (data, http) = try await httpRequest(httpMethod: "POST", path: "/api/export", jsonBody: params, config: serverCfg)
+            guard (200...299).contains(http.statusCode) else {
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   let msg = obj["error"] as? String {
+                    throw RPCError.serverError(msg)
                 }
+                throw RPCError.serverError("Export failed (HTTP \(http.statusCode))")
             }
-            let dto = try JSONDecoder().decode(RemoteRenderDTO.self, from: raw)
-            let localPath = try await downloadRemotePreview(
-                imageURLPath: dto.imageUrl,
-                previewID: dto.previewId,
-                config: remoteCfg
-            )
+            try data.write(to: url, options: .atomic)
             return RenderResult(
-                imagePath: localPath,
-                resolvedConfig: dto.resolvedConfig,
-                mapBbox: dto.mapBbox,
-                dimsCm: dto.dimsCm,
-                hoverGridSize: dto.hoverGridSize,
-                hoverB64: dto.hoverB64,
-                elapsedSec: dto.elapsedSec
+                imagePath: outputPath,
+                resolvedConfig: config,
+                mapBbox: nil,
+                dimsCm: nil,
+                hoverGridSize: 0,
+                hoverB64: nil,
+                elapsedSec: 0
             )
         }
 
         var params: [String: Any] = [
             "config": try Self.encodeToDict(config),
-            "is_export": isExport,
             "include_hover": includeHover
         ]
-        if let canvasPixels, !isExport { params["canvas_pixels"] = canvasPixels }
-        if let outputPath {
-            params["output_path"] = outputPath
+        if let canvasPixels { params["canvas_pixels"] = canvasPixels }
+        let (raw, activeCfg) = try await postRaw(path: "/api/render", params: params)
+        struct RenderDTO: Decodable {
+            let previewId: String
+            let imageUrl: String
+            let resolvedConfig: PlotConfig
+            let mapBbox: [Double]?
+            let dimsCm: [Double]?
+            let hoverGridSize: Int
+            let hoverB64: String?
+            let elapsedSec: Double
+
+            enum CodingKeys: String, CodingKey {
+                case previewId = "preview_id"
+                case imageUrl = "image_url"
+                case resolvedConfig = "resolved_config"
+                case mapBbox = "map_bbox"
+                case dimsCm = "dims_cm"
+                case hoverGridSize = "hover_grid_size"
+                case hoverB64 = "hover_b64"
+                case elapsedSec = "elapsed_sec"
+            }
         }
-        return try await call(method: "render", params: params)
+        let dto = try JSONDecoder().decode(RenderDTO.self, from: raw)
+        let localPath = try await downloadPreview(
+            imageURLPath: dto.imageUrl,
+            previewID: dto.previewId,
+            config: activeCfg
+        )
+        return RenderResult(
+            imagePath: localPath,
+            resolvedConfig: dto.resolvedConfig,
+            mapBbox: dto.mapBbox,
+            dimsCm: dto.dimsCm,
+            hoverGridSize: dto.hoverGridSize,
+            hoverB64: dto.hoverB64,
+            elapsedSec: dto.elapsedSec
+        )
     }
 
     func sampleValue(at point: HoverPosition, config: PlotConfig) async throws -> Double? {
@@ -676,11 +597,7 @@ actor RPCClient {
             "x": point.lon, "y": point.lat,
             "tolerance": [point.toleranceX, point.toleranceY]
         ]
-        if case .remote(let remoteCfg) = mode {
-            let sample: Sample = try await remotePostJSON(path: "/api/sample_value", params: params, config: remoteCfg)
-            return sample.value
-        }
-        let sample: Sample = try await call(method: "sample_value", params: params)
+        let sample: Sample = try await postJSON(path: "/api/sample_value", params: params)
         return sample.value
     }
 
@@ -707,11 +624,7 @@ actor RPCClient {
             "dims_cm": dimsCm,
             "gmt_conf": gmtConf
         ]
-        if case .remote(let remoteCfg) = mode {
-            let wrapped: Wrapper = try await remotePostJSON(path: "/api/selection_region", params: params, config: remoteCfg)
-            return wrapped.region
-        }
-        let wrapped: Wrapper = try await call(method: "selection_region", params: params)
+        let wrapped: Wrapper = try await postJSON(path: "/api/selection_region", params: params)
         return wrapped.region
     }
 
@@ -723,11 +636,7 @@ actor RPCClient {
             "config": try Self.encodeToDict(config),
             "output_filename": outputFilename
         ]
-        if case .remote(let remoteCfg) = mode {
-            let wrapped: Wrapper = try await remotePostJSON(path: "/api/generate_script", params: params, config: remoteCfg)
-            return wrapped.script
-        }
-        let wrapped: Wrapper = try await call(method: "generate_script", params: params)
+        let wrapped: Wrapper = try await postJSON(path: "/api/generate_script", params: params)
         return wrapped.script
     }
 
@@ -739,11 +648,7 @@ actor RPCClient {
             "script": script,
             "fallback_config": try Self.encodeToDict(fallback)
         ]
-        if case .remote(let remoteCfg) = mode {
-            let wrapped: Wrapper = try await remotePostJSON(path: "/api/parse_script", params: params, config: remoteCfg)
-            return wrapped.config
-        }
-        let wrapped: Wrapper = try await call(method: "parse_script", params: params)
+        let wrapped: Wrapper = try await postJSON(path: "/api/parse_script", params: params)
         return wrapped.config
     }
 
@@ -752,42 +657,37 @@ actor RPCClient {
             "script": script,
             "fallback_config": try Self.encodeToDict(fallback)
         ]
-        if case .remote(let remoteCfg) = mode {
-            struct RemoteScriptDTO: Decodable {
-                let previewId: String?
-                let imageUrl: String?
-                let parsedConfig: PlotConfig?
-                let stdout: String
-                let stderr: String
+        struct ScriptDTO: Decodable {
+            let previewId: String?
+            let imageUrl: String?
+            let parsedConfig: PlotConfig?
+            let stdout: String
+            let stderr: String
 
-                enum CodingKeys: String, CodingKey {
-                    case previewId = "preview_id"
-                    case imageUrl = "image_url"
-                    case parsedConfig = "parsed_config"
-                    case stdout
-                    case stderr
-                }
+            enum CodingKeys: String, CodingKey {
+                case previewId = "preview_id"
+                case imageUrl = "image_url"
+                case parsedConfig = "parsed_config"
+                case stdout
+                case stderr
             }
-            let dto: RemoteScriptDTO = try await remotePostJSON(path: "/api/run_script", params: params, config: remoteCfg)
-            var localImage: String?
-            if let imageUrl = dto.imageUrl, let previewId = dto.previewId {
-                localImage = try await downloadRemotePreview(imageURLPath: imageUrl, previewID: previewId, config: remoteCfg)
-            }
-            return ScriptRunResult(
-                imagePath: localImage,
-                parsedConfig: dto.parsedConfig,
-                stdout: dto.stdout,
-                stderr: dto.stderr
-            )
         }
-        return try await call(method: "run_script", params: params)
+        let (raw, activeCfg) = try await postRaw(path: "/api/run_script", params: params)
+        let dto = try JSONDecoder().decode(ScriptDTO.self, from: raw)
+        var localImage: String?
+        if let imageUrl = dto.imageUrl, let previewId = dto.previewId {
+            localImage = try await downloadPreview(imageURLPath: imageUrl, previewID: previewId, config: activeCfg)
+        }
+        return ScriptRunResult(
+            imagePath: localImage,
+            parsedConfig: dto.parsedConfig,
+            stdout: dto.stdout,
+            stderr: dto.stderr
+        )
     }
 
     func cnBorderStatus(explicitDir: String = "") async throws -> CNBorderStatus {
-        if case .remote(let remoteCfg) = mode {
-            return try await remotePostJSON(path: "/api/cn_border_status", params: ["cn_border_dir": explicitDir], config: remoteCfg)
-        }
-        return try await call(method: "cn_border_status", params: ["cn_border_dir": explicitDir])
+        try await postJSON(path: "/api/cn_border_status", params: ["cn_border_dir": explicitDir])
     }
 
     func installCNBorder(destDir: String? = nil, zipPath: String? = nil) async throws -> CNBorderStatus {
@@ -798,34 +698,18 @@ actor RPCClient {
         if let zipPath, !zipPath.isEmpty {
             params["zip_path"] = zipPath
         }
-        if case .remote(let remoteCfg) = mode {
-            return try await remotePostJSON(path: "/api/install_cn_border", params: params, config: remoteCfg)
-        }
-        return try await call(method: "install_cn_border", params: params)
+        return try await postJSON(path: "/api/install_cn_border", params: params)
     }
 
     func shutdown() async {
-        guard let proc = process, proc.isRunning else {
-            stdoutTask?.cancel()
-            stderrTask?.cancel()
-            process = nil
-            stdinPipe = nil
-            setLiveHandles(process: nil, stdinPipe: nil)
+        guard let proc = localProcess, proc.isRunning else {
+            handleLocalTermination()
             return
         }
-        _ = try? await callRaw(method: "shutdown")
-        try? stdinPipe?.fileHandleForWriting.close()
-        for _ in 0..<4 where proc.isRunning {
-            try? await Task.sleep(for: .milliseconds(40))
+        proc.terminate()
+        for _ in 0..<8 where proc.isRunning {
+            try? await Task.sleep(for: .milliseconds(30))
         }
-        if proc.isRunning {
-            proc.terminate()
-        }
-        stdoutTask?.cancel()
-        stderrTask?.cancel()
-        process = nil
-        stdinPipe = nil
-        setLiveHandles(process: nil, stdinPipe: nil)
-        failPending(reason: "Backend shutdown")
+        handleLocalTermination()
     }
 }

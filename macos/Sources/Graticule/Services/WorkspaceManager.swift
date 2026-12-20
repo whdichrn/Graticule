@@ -325,13 +325,269 @@ final class PlotSession: ObservableObject, Identifiable {
     }
 }
 
+struct CLIHandoffPayload: Decodable, Sendable {
+    let baseURL: String
+    let token: String?
+    let label: String
+    let rootDir: String
+    let initialFiles: [String]
+    let isRemote: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case baseURL = "base_url"
+        case token
+        case label
+        case rootDir = "root_dir"
+        case initialFiles = "initial_files"
+        case isRemote = "is_remote"
+    }
+}
+
+@MainActor
+final class AppWorkspaceRegistry: ObservableObject {
+    static let shared = AppWorkspaceRegistry()
+
+    let primaryLocal: WorkspaceManager
+    private var workspaces: [UUID: WorkspaceManager] = [:]
+    private var sessionToWorkspace: [UUID: UUID] = [:]
+    private var pendingHandoffURLs: [URL] = []
+
+    var openWindowHandler: ((UUID) -> Void)? {
+        didSet {
+            primaryLocal.openWindowHandler = openWindowHandler
+            for ws in workspaces.values {
+                ws.openWindowHandler = openWindowHandler
+            }
+        }
+    }
+
+    private init() {
+        let local = WorkspaceManager(isPrimaryLocal: true, ownsRPC: true)
+        self.primaryLocal = local
+        self.workspaces[local.id] = local
+    }
+
+    func registerSession(_ sessionID: UUID, for workspace: WorkspaceManager) {
+        workspaces[workspace.id] = workspace
+        sessionToWorkspace[sessionID] = workspace.id
+    }
+
+    func unregisterSession(_ sessionID: UUID) {
+        sessionToWorkspace.removeValue(forKey: sessionID)
+    }
+
+    func workspace(forSession sessionID: UUID) -> WorkspaceManager {
+        if let wsID = sessionToWorkspace[sessionID], let ws = workspaces[wsID] {
+            return ws
+        }
+        return primaryLocal
+    }
+
+    func activeWorkspace(for window: NSWindow? = NSApp.keyWindow) -> WorkspaceManager {
+        if let window {
+            for ws in workspaces.values where ws.sessions.values.contains(where: { $0.window === window }) {
+                return ws
+            }
+        }
+        if let activeID = primaryLocal.activeSessionID, let ws = workspaces[sessionToWorkspace[activeID] ?? UUID()] {
+            return ws
+        }
+        return primaryLocal
+    }
+
+    func activeSessionID(for window: NSWindow? = NSApp.keyWindow, focused: UUID? = nil) -> UUID? {
+        if let window {
+            for ws in workspaces.values {
+                if let match = ws.sessions.values.first(where: { $0.window === window }) {
+                    return match.id
+                }
+            }
+        }
+        if let focused {
+            return focused
+        }
+        for ws in workspaces.values {
+            if let id = ws.activeSessionID {
+                return id
+            }
+        }
+        return primaryLocal.sessionOrder.first
+    }
+
+    func registerWorkspace(_ workspace: WorkspaceManager) {
+        workspace.openWindowHandler = openWindowHandler
+        workspaces[workspace.id] = workspace
+    }
+
+    func releaseWorkspaceIfEmpty(_ workspace: WorkspaceManager) {
+        guard !workspace.isPrimaryLocal, workspace.sessionOrder.isEmpty else { return }
+        workspaces.removeValue(forKey: workspace.id)
+        if workspace.remoteConnection != nil {
+            let ssh = workspace.sshManager
+            let rpc = workspace.rpc
+            let isSSHManaged = workspace.remoteConnection?.isSSHManaged == true
+            let ownsRPC = workspace.ownsRPC
+            Task {
+                if isSSHManaged {
+                    await ssh.disconnect()
+                }
+                if ownsRPC {
+                    await rpc.clearRemote()
+                }
+            }
+        } else if workspace.ownsRPC {
+            let rpc = workspace.rpc
+            Task { await rpc.shutdown() }
+        }
+    }
+
+    @discardableResult
+    func openNewLocalWindow() -> PlotSession {
+        let ws = WorkspaceManager(rpc: primaryLocal.rpc, isPrimaryLocal: false, ownsRPC: false)
+        registerWorkspace(ws)
+        return ws.openWorkspace(.window)
+    }
+
+    func openRemoteSSHWindow(
+        profile: SSHProfile,
+        onProgress: @escaping @MainActor (String) -> Void
+    ) async throws -> WorkspaceManager {
+        guard let sourceRoot = BackendEnvironment.shared.resolvedSourceRoot else {
+            throw SSHTunnelError.missingSourceRoot
+        }
+        let ws = WorkspaceManager(rpc: RPCClient(), isPrimaryLocal: false, ownsRPC: true)
+        let config = try await ws.sshManager.connect(profile: profile, sourceRoot: sourceRoot, onProgress: onProgress)
+        registerWorkspace(ws)
+        await ws.activateRemote(config, showBrowser: true)
+        _ = ws.openWorkspace(.window)
+        return ws
+    }
+
+    func openRemoteURLWindow(rawURL: String, token: String) async throws -> WorkspaceManager {
+        let (baseURL, resolvedToken, webURL, label) = try WorkspaceManager.parseRemoteURL(rawURL, tokenOverride: token)
+        let ws = WorkspaceManager(rpc: RPCClient(), isPrimaryLocal: false, ownsRPC: true)
+        let probe = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: resolvedToken,
+            label: label,
+            rootDir: "",
+            webURL: webURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        await ws.rpc.configureRemote(probe)
+        let listing = try await ws.rpc.listRemoteDirectory(path: nil)
+        let finalConfig = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: resolvedToken,
+            label: label,
+            rootDir: listing.rootDir,
+            webURL: webURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        registerWorkspace(ws)
+        await ws.activateRemote(finalConfig, showBrowser: true)
+        _ = ws.openWorkspace(.window)
+        return ws
+    }
+
+    static func consumeHandoffURL(_ url: URL) throws -> CLIHandoffPayload {
+        guard url.scheme == "graticule",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let handoffPath = components.queryItems?.first(where: { $0.name == "handoff" })?.value,
+              !handoffPath.isEmpty else {
+            throw RPCError.invalidResponse("Malformed graticule:// handoff URL.")
+        }
+        let fileURL = URL(fileURLWithPath: handoffPath)
+        defer { try? FileManager.default.removeItem(at: fileURL) }
+        let data = try Data(contentsOf: fileURL)
+        return try JSONDecoder().decode(CLIHandoffPayload.self, from: data)
+    }
+
+    func handleGraticuleURL(_ url: URL) {
+        if openWindowHandler == nil {
+            pendingHandoffURLs.append(url)
+            return
+        }
+        do {
+            let payload = try Self.consumeHandoffURL(url)
+            guard let baseURL = URL(string: payload.baseURL) else {
+                throw RPCError.invalidResponse("Invalid handoff base_url: \(payload.baseURL)")
+            }
+            let webURL: URL = {
+                if let token = payload.token, !token.isEmpty,
+                   var wc = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                    wc.queryItems = [URLQueryItem(name: "token", value: token)]
+                    if let built = wc.url { return built }
+                }
+                return baseURL
+            }()
+            let config = RemoteConnectionConfig(
+                baseURL: baseURL,
+                token: payload.token,
+                label: payload.label,
+                rootDir: payload.rootDir,
+                webURL: webURL,
+                isSSHManaged: false,
+                sshHost: nil,
+                remotePID: nil
+            )
+            let ws = WorkspaceManager(rpc: RPCClient(), isPrimaryLocal: false, ownsRPC: true)
+            registerWorkspace(ws)
+            Task {
+                await ws.activateRemote(config, showBrowser: payload.initialFiles.isEmpty)
+                let session = ws.openWorkspace(.window)
+                if !payload.initialFiles.isEmpty {
+                    await ws.openRemotePaths(payload.initialFiles, preferredSessionID: session.id)
+                }
+            }
+        } catch {
+            primaryLocal.backendError = "Failed to open CLI handoff: \(error.localizedDescription)"
+        }
+    }
+
+    func flushPendingHandoffsIfReady() {
+        guard openWindowHandler != nil, !pendingHandoffURLs.isEmpty else { return }
+        let urls = pendingHandoffURLs
+        pendingHandoffURLs.removeAll()
+        for url in urls {
+            handleGraticuleURL(url)
+        }
+    }
+
+    func handleLocalFileURLs(_ urls: [URL]) {
+        let active = activeWorkspace()
+        let target = active.remoteConnection == nil ? active : primaryLocal
+        target.handleIncomingURLs(urls)
+    }
+
+    func terminateAllImmediately() {
+        for ws in workspaces.values {
+            ws.sshManager.terminateImmediately()
+            if ws.ownsRPC {
+                ws.rpc.terminateImmediately()
+            }
+        }
+    }
+}
+
 @MainActor
 final class WorkspaceManager: ObservableObject {
-    static let shared = WorkspaceManager()
+    static var shared: WorkspaceManager { AppWorkspaceRegistry.shared.primaryLocal }
 
-    let environment = BackendEnvironment()
-    let rpc = RPCClient()
+    let id: UUID
+    let isPrimaryLocal: Bool
+    let ownsRPC: Bool
+    let environment: BackendEnvironment
+    let rpc: RPCClient
     let sshManager = SSHTunnelManager()
+
+    var tabbingIdentifier: String {
+        "GraticuleWorkspace.\(id.uuidString)"
+    }
 
     @Published var datasets: [DatasetMeta] = []
     @Published var sessions: [UUID: PlotSession] = [:]
@@ -355,22 +611,63 @@ final class WorkspaceManager: ObservableObject {
     private var didStartBackend = false
     private var envCancellable: AnyCancellable?
 
-    private init() {
-        envCancellable = environment.objectWillChange.sink { [weak self] _ in
+    init(
+        id: UUID = UUID(),
+        environment: BackendEnvironment = .shared,
+        rpc: RPCClient = RPCClient(),
+        isPrimaryLocal: Bool = false,
+        ownsRPC: Bool = true
+    ) {
+        self.id = id
+        self.environment = environment
+        self.rpc = rpc
+        self.isPrimaryLocal = isPrimaryLocal
+        self.ownsRPC = ownsRPC
+        self.envCancellable = environment.objectWillChange.sink { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.objectWillChange.send()
             }
         }
     }
 
+    static func parseRemoteURL(_ rawURL: String, tokenOverride: String) throws -> (baseURL: URL, token: String?, webURL: URL, label: String) {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme, scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            throw RPCError.invalidResponse("Invalid server URL. Expected http://host:port/?token=...")
+        }
+        let urlToken = components.queryItems?.first(where: { $0.name == "token" })?.value
+        let overrideToken = tokenOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedToken = overrideToken.isEmpty ? urlToken : overrideToken
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        guard let baseURL = components.url else {
+            throw RPCError.invalidResponse("Could not normalize remote server URL.")
+        }
+        let webURL: URL = {
+            if let resolvedToken, !resolvedToken.isEmpty,
+               var wc = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                wc.queryItems = [URLQueryItem(name: "token", value: resolvedToken)]
+                if let built = wc.url { return built }
+            }
+            return baseURL
+        }()
+        let label = components.port.map { "\(host):\($0)" } ?? host
+        return (baseURL, resolvedToken, webURL, label)
+    }
+
     func ensureBackendConfigured() async {
         if didStartBackend { return }
         didStartBackend = true
-        await rpc.configure(
-            pythonPath: environment.resolvedPythonPath,
-            gmtPath: environment.resolvedGMTPath,
-            sourceRoot: environment.resolvedSourceRoot
-        )
+        if remoteConnection == nil && ownsRPC {
+            await rpc.configure(
+                pythonPath: environment.resolvedPythonPath,
+                gmtPath: environment.resolvedGMTPath,
+                sourceRoot: environment.resolvedSourceRoot
+            )
+        }
         await pingBackend()
         await refreshCNBorderStatus()
     }
@@ -380,11 +677,13 @@ final class WorkspaceManager: ObservableObject {
             await disconnectRemote()
             return
         }
-        await rpc.restart(
-            pythonPath: environment.resolvedPythonPath,
-            gmtPath: environment.resolvedGMTPath,
-            sourceRoot: environment.resolvedSourceRoot
-        )
+        if ownsRPC {
+            await rpc.restart(
+                pythonPath: environment.resolvedPythonPath,
+                gmtPath: environment.resolvedGMTPath,
+                sourceRoot: environment.resolvedSourceRoot
+            )
+        }
         didStartBackend = true
         await pingBackend()
         await refreshCNBorderStatus()
@@ -489,32 +788,43 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    private func activateRemote(_ config: RemoteConnectionConfig) async {
+    func activateRemote(_ config: RemoteConnectionConfig, showBrowser: Bool = true) async {
         resetLoadedDatasetsForBackendSwitch()
         remoteConnection = config
         didStartBackend = true
         await rpc.configureRemote(config)
         await pingBackend()
         await refreshCNBorderStatus()
-        showRemoteFileBrowser = true
+        showRemoteFileBrowser = showBrowser
     }
 
     func disconnectRemote() async {
         resetLoadedDatasetsForBackendSwitch()
-        await sshManager.disconnect()
-        await rpc.clearRemote()
+        let wasSSHManaged = remoteConnection?.isSSHManaged == true
+        if wasSSHManaged {
+            await sshManager.disconnect()
+        }
+        if ownsRPC {
+            await rpc.clearRemote()
+        }
         remoteConnection = nil
         remoteConnectError = nil
         remoteStatusMessage = nil
         showRemoteFileBrowser = false
-        await rpc.configure(
-            pythonPath: environment.resolvedPythonPath,
-            gmtPath: environment.resolvedGMTPath,
-            sourceRoot: environment.resolvedSourceRoot
-        )
-        didStartBackend = true
-        await pingBackend()
-        await refreshCNBorderStatus()
+        if isPrimaryLocal {
+            await rpc.configure(
+                pythonPath: environment.resolvedPythonPath,
+                gmtPath: environment.resolvedGMTPath,
+                sourceRoot: environment.resolvedSourceRoot
+            )
+            didStartBackend = true
+            await pingBackend()
+            await refreshCNBorderStatus()
+        } else {
+            for sid in sessionOrder {
+                sessions[sid]?.window?.close()
+            }
+        }
     }
 
     private func resetLoadedDatasetsForBackendSwitch() {
@@ -659,6 +969,7 @@ final class WorkspaceManager: ObservableObject {
             sessionOrder.append(id)
         }
         activeSessionID = id
+        AppWorkspaceRegistry.shared.registerSession(id, for: self)
         return created
     }
 
@@ -667,14 +978,16 @@ final class WorkspaceManager: ObservableObject {
         tabWindows.removeValue(forKey: id)
         sessions.removeValue(forKey: id)
         sessionOrder.removeAll { $0 == id }
+        AppWorkspaceRegistry.shared.unregisterSession(id)
         if activeSessionID == id {
             activeSessionID = sessionOrder.last
         }
+        AppWorkspaceRegistry.shared.releaseWorkspaceIfEmpty(self)
     }
 
     @discardableResult
     func openWorkspace(_ destination: WorkspaceDestination = .preferred, from parentWindow: NSWindow? = nil) -> PlotSession {
-        let source = parentWindow?.tabbingIdentifier == WorkspaceWindowView.tabbingIdentifier
+        let source = parentWindow?.tabbingIdentifier == tabbingIdentifier
             ? parentWindow : activeSessionID.flatMap { sessions[$0]?.window }
         let session = session(for: UUID())
         // Only Sonoma and later can bridge the SwiftUI toolbar into a hosted tab.
@@ -685,7 +998,7 @@ final class WorkspaceManager: ObservableObject {
             parent.addTabbedWindow(window, ordered: .above)
             window.makeKeyAndOrderFront(nil)
         } else {
-            openWindowHandler?(session.id)
+            (openWindowHandler ?? AppWorkspaceRegistry.shared.openWindowHandler)?(session.id)
         }
         return session
     }

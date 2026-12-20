@@ -15,12 +15,14 @@ struct RemoteConnectionSheet: View {
     @State private var sshHost = ""
     @State private var sshRootPath = ""
     @State private var sshPythonPath = ""
-    @State private var sshComputePrefix = ""
     @State private var showAdvancedSSH = false
     @State private var profiles: [SSHProfile] = []
 
     @State private var serverURL = ""
     @State private var serverToken = ""
+    @State private var isConnecting = false
+    @State private var statusMessage: String?
+    @State private var errorMessage: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -52,7 +54,7 @@ struct RemoteConnectionSheet: View {
                 urlForm
             }
 
-            if let status = workspace.remoteStatusMessage, workspace.isConnectingRemote {
+            if let status = statusMessage, isConnecting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text(status)
@@ -62,7 +64,7 @@ struct RemoteConnectionSheet: View {
                 }
             }
 
-            if let err = workspace.remoteConnectError {
+            if let err = errorMessage {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -76,32 +78,42 @@ struct RemoteConnectionSheet: View {
                 Spacer()
                 if workspace.remoteConnection != nil {
                     Button("Disconnect", role: .destructive) {
+                        dismiss()
                         Task { await workspace.disconnectRemote() }
                     }
-                    .disabled(workspace.isConnectingRemote)
+                    .disabled(isConnecting)
                 }
-                Button(workspace.isConnectingRemote ? "Connecting…" : "Connect") {
+                Button(isConnecting ? "Connecting…" : "Open in New Window") {
                     Task {
-                        let ok: Bool
-                        if mode == .ssh {
-                            let profile = SSHProfile(
-                                host: sshHost,
-                                rootPath: sshRootPath,
-                                pythonPath: sshPythonPath,
-                                computePrefix: sshComputePrefix
-                            )
-                            ok = await workspace.connectSSH(profile: profile)
-                        } else {
-                            ok = await workspace.connectRemoteURL(rawURL: serverURL, token: serverToken)
+                        isConnecting = true
+                        errorMessage = nil
+                        statusMessage = mode == .ssh ? "Preparing SSH connection…" : "Connecting to remote server…"
+                        defer {
+                            isConnecting = false
+                            statusMessage = nil
                         }
-                        if ok {
+                        do {
+                            if mode == .ssh {
+                                let profile = SSHProfile(
+                                    host: sshHost,
+                                    rootPath: sshRootPath,
+                                    pythonPath: sshPythonPath
+                                )
+                                _ = try await AppWorkspaceRegistry.shared.openRemoteSSHWindow(profile: profile) { msg in
+                                    statusMessage = msg
+                                }
+                            } else {
+                                _ = try await AppWorkspaceRegistry.shared.openRemoteURLWindow(rawURL: serverURL, token: serverToken)
+                            }
                             dismiss()
+                        } catch {
+                            errorMessage = error.localizedDescription
                         }
                     }
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(workspace.isConnectingRemote || !canSubmit)
+                .disabled(isConnecting || !canSubmit)
             }
         }
         .padding(20)
@@ -112,7 +124,6 @@ struct RemoteConnectionSheet: View {
                 sshHost = first.host
                 sshRootPath = first.rootPath
                 sshPythonPath = first.pythonPath
-                sshComputePrefix = first.computePrefix
             }
         }
     }
@@ -167,20 +178,18 @@ struct RemoteConnectionSheet: View {
                             sshHost = profile.host
                             sshRootPath = profile.rootPath
                             sshPythonPath = profile.pythonPath
-                            sshComputePrefix = profile.computePrefix
                         }
                     }
                 }
                 .controlSize(.small)
             }
 
-            labeledField("SSH Host", placeholder: "sgg or user@host:/data/models", text: $sshHost)
-            labeledField("Data Directory", placeholder: "~/Workspace/data/models (optional if host:path)", text: $sshRootPath)
+            labeledField("SSH Host", placeholder: "user@host:/path/to/data", text: $sshHost)
+            labeledField("Data Directory", placeholder: "/path/to/data (optional if host:path)", text: $sshRootPath)
 
-            DisclosureGroup("Advanced (Python / HPC Compute Node)", isExpanded: $showAdvancedSSH) {
+            DisclosureGroup("Advanced (Python)", isExpanded: $showAdvancedSSH) {
                 VStack(alignment: .leading, spacing: 8) {
                     labeledField("Remote Python", placeholder: "Auto-detect env with numpy/xarray/netCDF4", text: $sshPythonPath)
-                    labeledField("Compute Prefix", placeholder: "Optional, e.g. srun --pty", text: $sshComputePrefix)
                 }
                 .padding(.top, 6)
             }

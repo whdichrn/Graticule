@@ -83,6 +83,8 @@ enum DatasetOpenBehavior: String, CaseIterable, Identifiable, Sendable {
 
 @MainActor
 final class BackendEnvironment: ObservableObject {
+    static let shared = BackendEnvironment()
+
     private enum Keys {
         static let pythonPath = "Graticule.pythonPath"
         static let gmtPath = "Graticule.gmtPath"
@@ -223,20 +225,27 @@ final class BackendEnvironment: ObservableObject {
             candidates.append(bundlePy)
         }
 
-        candidates.append(contentsOf: [
-            "\(home)/micromamba/envs/dev/bin/python",
-            "\(home)/miniforge3/envs/dev/bin/python",
-            "\(home)/miniconda3/envs/dev/bin/python",
-            "\(home)/mambaforge/envs/dev/bin/python",
-        ])
-
-        for root in ["\(home)/micromamba/envs", "\(home)/miniforge3/envs", "\(home)/miniconda3/envs", "\(home)/anaconda3/envs"] {
+        var envCandidates: [String] = []
+        for root in ["\(home)/micromamba/envs", "\(home)/miniforge3/envs", "\(home)/miniconda3/envs", "\(home)/anaconda3/envs", "\(home)/mambaforge/envs"] {
             if let subdirs = try? fm.contentsOfDirectory(atPath: root) {
                 for name in subdirs.sorted() {
-                    candidates.append("\(root)/\(name)/bin/python")
+                    envCandidates.append("\(root)/\(name)/bin/python")
                 }
             }
         }
+        // Prefer environments that bundle a sibling GMT executable.
+        var gmtEnvs: [String] = []
+        var otherEnvs: [String] = []
+        for path in envCandidates where fm.isExecutableFile(atPath: path) {
+            let siblingGMT = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent("gmt").path
+            if fm.isExecutableFile(atPath: siblingGMT) {
+                gmtEnvs.append(path)
+            } else {
+                otherEnvs.append(path)
+            }
+        }
+        candidates.append(contentsOf: gmtEnvs)
+        candidates.append(contentsOf: otherEnvs)
 
         candidates.append(contentsOf: [
             "/opt/homebrew/bin/python3",
@@ -292,7 +301,7 @@ final class BackendEnvironment: ObservableObject {
         let env = ProcessInfo.processInfo.environment
 
         func isValidRoot(_ dir: String) -> Bool {
-            let probe = URL(fileURLWithPath: dir).appendingPathComponent("graticule/backend/rpc_server.py").path
+            let probe = URL(fileURLWithPath: dir).appendingPathComponent("graticule/web/server.py").path
             return fm.fileExists(atPath: probe)
         }
 
