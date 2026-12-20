@@ -317,6 +317,7 @@ final class SSHTunnelManager: ObservableObject {
             didSync = true
         }
 
+        let remoteInit = profile.remoteInit.trimmingCharacters(in: .whitespacesAndNewlines)
         let remotePython: String
         let customPy = profile.pythonPath.trimmingCharacters(in: .whitespacesAndNewlines)
         var didProbePy = false
@@ -327,7 +328,7 @@ final class SSHTunnelManager: ObservableObject {
             remotePython = cachedPy
         } else {
             onProgress("Detecting Python & GMT on \(host)…")
-            remotePython = try await Self.detectRemotePython(host: host)
+            remotePython = try await Self.detectRemotePython(host: host, remoteInit: remoteInit)
             didProbePy = true
         }
 
@@ -341,7 +342,11 @@ final class SSHTunnelManager: ObservableObject {
             host: host,
             rootPath: rootPath,
             pythonPath: remotePython,
-            computePrefix: computePrefix
+            computePrefix: computePrefix,
+            gmtPath: profile.gmtPath.trimmingCharacters(in: .whitespacesAndNewlines),
+            remoteInit: remoteInit,
+            slurmPartition: profile.slurmPartition.trimmingCharacters(in: .whitespacesAndNewlines),
+            slurmThresholdGB: profile.slurmThresholdGB.trimmingCharacters(in: .whitespacesAndNewlines)
         )
 
         let localPort = try Self.findFreeLocalPort()
@@ -560,7 +565,7 @@ final class SSHTunnelManager: ObservableObject {
         }.value
     }
 
-    private nonisolated static func detectRemotePython(host: String) async throws -> String {
+    private nonisolated static func detectRemotePython(host: String, remoteInit: String = "") async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let probeScript = """
             best_any=""
@@ -612,13 +617,15 @@ final class SSHTunnelManager: ObservableObject {
             exit 42
             """
 
+            let initTrimmed = remoteInit.trimmingCharacters(in: .whitespacesAndNewlines)
+            let remoteShell = initTrimmed.isEmpty ? "sh -s" : "bash -lc \(shellQuote(initTrimmed + " && sh -s"))"
             let ssh = Process()
             ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
             ssh.arguments = [
                 "-o", "BatchMode=yes",
                 "-o", "ConnectTimeout=12",
                 host,
-                "sh -s"
+                remoteShell
             ]
             let inPipe = Pipe()
             let outPipe = Pipe()
@@ -646,7 +653,7 @@ final class SSHTunnelManager: ObservableObject {
                 }
             }
             if ssh.terminationStatus == 42 {
-                throw SSHTunnelError.pythonNotFound("Set Remote Python explicitly in SSH settings.")
+                throw SSHTunnelError.pythonNotFound("Expand Advanced (Environment & Slurm) to set Remote Python or a Shell Init Command (e.g. module load ...).")
             }
             throw SSHTunnelError.pythonNotFound(stderr.isEmpty ? "ssh exited with \(ssh.terminationStatus)" : stderr)
         }.value
@@ -656,13 +663,30 @@ final class SSHTunnelManager: ObservableObject {
         host: String,
         rootPath: String,
         pythonPath: String,
-        computePrefix: String
+        computePrefix: String,
+        gmtPath: String = "",
+        remoteInit: String = "",
+        slurmPartition: String = "",
+        slurmThresholdGB: String = ""
     ) async throws -> ReadyPayload {
         let rootExpr = Self.remotePathExpr(rootPath)
         let pyQuoted = Self.shellQuote(pythonPath)
         let pyBinDir = Self.shellQuote(URL(fileURLWithPath: pythonPath).deletingLastPathComponent().path)
         let prefix = computePrefix.isEmpty ? "" : "\(computePrefix) "
-        let innerCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\" \(pyQuoted) -B -m graticule --serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)"
+        var envExtras = ""
+        var extraFlags = ""
+        if !gmtPath.isEmpty {
+            envExtras += " GMT_BIN=\(Self.shellQuote(gmtPath))"
+            extraFlags += " --gmt \(Self.shellQuote(gmtPath))"
+        }
+        if !slurmPartition.isEmpty {
+            extraFlags += " --slurm-partition \(Self.shellQuote(slurmPartition))"
+        }
+        if !slurmThresholdGB.isEmpty, let threshVal = Double(slurmThresholdGB), threshVal >= 0 {
+            extraFlags += " --slurm-threshold-gb \(threshVal)"
+        }
+        let launchCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\"\(envExtras) \(pyQuoted) -B -m graticule --serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)\(extraFlags)"
+        let innerCmd = remoteInit.isEmpty ? launchCmd : "\(remoteInit) && \(launchCmd)"
         let remoteCmd = "bash -lc \(Self.shellQuote(innerCmd))"
 
         let ssh = Process()

@@ -454,10 +454,29 @@ actor RPCClient {
         return try await getJSON(path: "/api/files", query: query)
     }
 
+    func getEnvironment() async throws -> ServerEnvironmentStatus {
+        try await getJSON(path: "/api/environment")
+    }
+
+    func updateEnvironment(
+        gmtBin: String,
+        slurmEnabled: Bool,
+        slurmPartition: String,
+        slurmThresholdGB: Double
+    ) async throws -> ServerEnvironmentStatus {
+        let params: [String: Any] = [
+            "gmt_bin": gmtBin,
+            "slurm_enabled": slurmEnabled,
+            "slurm_partition": slurmPartition,
+            "slurm_threshold_gb": max(0.0, slurmThresholdGB)
+        ]
+        return try await postJSON(path: "/api/environment", params: params)
+    }
+
     func ping() async throws -> ServerInfo {
         struct BootstrapDTO: Decodable {
             let version: String
-            let gmtVersion: String
+            let gmtVersion: String?
             let gmtBin: String?
             let gsAvailable: Bool
             let gsBin: String?
@@ -475,7 +494,7 @@ actor RPCClient {
         let boot: BootstrapDTO = try await getJSON(path: "/api/bootstrap")
         return ServerInfo(
             version: boot.version,
-            gmtVersion: boot.gmtVersion,
+            gmtVersion: boot.gmtVersion ?? "",
             gmtBin: boot.gmtBin ?? "remote",
             gsBin: boot.gsBin ?? (boot.gsAvailable ? "gs" : nil),
             python: boot.python ?? "remote"

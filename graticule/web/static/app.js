@@ -122,8 +122,8 @@
 
   function formatRegion(r, isGeo) {
     if (!r || r.length !== 4) return "";
-    if (!isGeo) return `X ${formatNum(r[0], 4)}..${formatNum(r[1], 4)}, Y ${formatNum(r[2], 4)}..${formatNum(r[3], 4)}`;
-    return `${formatNum(r[0], 3)}°..${formatNum(r[1], 3)}°, ${formatNum(r[2], 3)}°..${formatNum(r[3], 3)}°`;
+    if (!isGeo) return `X ${formatNum(r[0], 4)} – ${formatNum(r[1], 4)}, Y ${formatNum(r[2], 4)} – ${formatNum(r[3], 4)}`;
+    return `${formatNum(r[0], 3)}° – ${formatNum(r[1], 3)}°, ${formatNum(r[2], 3)}° – ${formatNum(r[3], 3)}°`;
   }
 
   const PROJ_SINGLE_PREFIXES = new Set(["W", "R", "H", "N", "I", "Q", "M", "G", "A", "S", "T", "E", "F", "C", "L", "B"]);
@@ -892,8 +892,8 @@
         <div class="kv"><span>Dimensions</span><span>${escapeHtml(v.dimensions.length ? v.dimensions.join(", ") : "scalar")}</span></div>
         <div class="kv"><span>Shape</span><span class="mono">${escapeHtml(v.shape.length ? v.shape.join(" × ") : "scalar")}</span></div>
         <div class="kv"><span>Type</span><span class="mono">${escapeHtml(v.dtype)}</span></div>
-        ${v.x_range ? `<div class="kv"><span>${v.is_geographic ? "Lon" : "X"} Range</span><span class="mono">${formatNum(v.x_range[0], 4)} … ${formatNum(v.x_range[1], 4)}</span></div>` : ""}
-        ${v.y_range ? `<div class="kv"><span>${v.is_geographic ? "Lat" : "Y"} Range</span><span class="mono">${formatNum(v.y_range[0], 4)} … ${formatNum(v.y_range[1], 4)}</span></div>` : ""}
+        ${v.x_range ? `<div class="kv"><span>${v.is_geographic ? "Lon" : "X"} Range</span><span class="mono">${formatNum(v.x_range[0], 4)} – ${formatNum(v.x_range[1], 4)}</span></div>` : ""}
+        ${v.y_range ? `<div class="kv"><span>${v.is_geographic ? "Lat" : "Y"} Range</span><span class="mono">${formatNum(v.y_range[0], 4)} – ${formatNum(v.y_range[1], 4)}</span></div>` : ""}
         ${v.unsupported_reason ? `<div class="small" style="color:#d97706">${escapeHtml(v.unsupported_reason)}</div>` : ""}
       </div>`;
 
@@ -1543,6 +1543,10 @@
     };
     $("scriptCloseBtn").onclick = () => $("scriptModal").classList.add("hidden");
     $("cdlCloseBtn").onclick = () => $("cdlModal").classList.add("hidden");
+    $("gmtBadge").onclick = () => openEnvModal();
+    $("envCloseBtn").onclick = () => $("envModal").classList.add("hidden");
+    $("envApplyBtn").onclick = () => applyEnvSettings(false);
+    $("envResetBtn").onclick = () => applyEnvSettings(true);
 
     $("stopServerBtn").onclick = async () => {
       if (!window.confirm("Stop the Graticule backend server? Any running renders will be canceled.")) return;
@@ -1563,6 +1567,7 @@
       if (e.key === "Escape") {
         $("scriptModal").classList.add("hidden");
         $("cdlModal").classList.add("hidden");
+        $("envModal").classList.add("hidden");
         document.querySelectorAll(".menu").forEach((m) => m.classList.add("hidden"));
         return;
       }
@@ -1793,6 +1798,89 @@
     );
   }
 
+  function updateEnvBadge(env) {
+    const badge = $("gmtBadge");
+    if (!badge || !env) return;
+    if (env.gmt_available === false) {
+      badge.textContent = "GMT missing";
+      badge.classList.add("warn");
+      badge.title = env.gmt_error || "GMT not found — click to configure";
+      return;
+    }
+    badge.classList.remove("warn");
+    const slurmTag = env.slurm_enabled && env.slurm_available ? " · Slurm" : "";
+    badge.textContent = `GMT ${env.gmt_version || "?"}${slurmTag}`;
+    badge.title = `GMT: ${env.gmt_bin || "auto"} — click to configure server environment`;
+  }
+
+  function populateEnvModal(env) {
+    $("envDiagPy").textContent = env.python || "--";
+    if (env.gmt_available === false) {
+      $("envDiagGmt").textContent = `Not found${env.gmt_error ? " — " + env.gmt_error : ""}`;
+      $("envDiagGmt").style.color = "#d97706";
+    } else {
+      $("envDiagGmt").textContent = `${env.gmt_version || "?"} (${env.gmt_bin || ""})`;
+      $("envDiagGmt").style.color = "";
+    }
+    $("envDiagGs").textContent = env.gs_available ? (env.gs_bin || "Available") : "Not found";
+    $("envDiagSlurm").textContent = env.slurm_available
+      ? `Available${env.slurm_partition ? ` (partition: ${env.slurm_partition})` : ""}`
+      : (env.slurm_enabled === false ? "Disabled" : "Not detected");
+    $("envGmtInput").value = env.gmt_available ? (env.gmt_bin || "") : (env.gmt_bin || "");
+    $("envSlurmChk").checked = env.slurm_enabled !== false;
+    $("envSlurmPartInput").value = env.slurm_partition || "";
+    $("envSlurmThreshInput").value = env.slurm_threshold_gb ?? 1;
+  }
+
+  async function openEnvModal() {
+    $("envError").textContent = "";
+    $("envError").classList.add("hidden");
+    try {
+      const env = await apiGet("/api/environment");
+      state.bootstrap = { ...(state.bootstrap || {}), ...env };
+      updateEnvBadge(env);
+      populateEnvModal(env);
+      $("envModal").classList.remove("hidden");
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function applyEnvSettings(reset) {
+    $("envError").textContent = "";
+    $("envError").classList.add("hidden");
+    $("envApplyBtn").disabled = true;
+    $("envResetBtn").disabled = true;
+    const body = reset
+      ? { gmt_bin: "", slurm_enabled: true, slurm_partition: "", slurm_threshold_gb: 1.0 }
+      : {
+          gmt_bin: $("envGmtInput").value.trim(),
+          slurm_enabled: $("envSlurmChk").checked,
+          slurm_partition: $("envSlurmPartInput").value.trim(),
+          slurm_threshold_gb: Math.max(0, Number($("envSlurmThreshInput").value) || 0),
+        };
+    try {
+      const env = await apiPost("/api/environment", body);
+      state.bootstrap = { ...(state.bootstrap || {}), ...env };
+      updateEnvBadge(env);
+      populateEnvModal(env);
+      if (env.gmt_available) {
+        clearError();
+        setStatus("Server environment updated");
+        $("envModal").classList.add("hidden");
+      } else {
+        $("envError").textContent = env.gmt_error || "GMT is still not available.";
+        $("envError").classList.remove("hidden");
+      }
+    } catch (err) {
+      $("envError").textContent = err.message;
+      $("envError").classList.remove("hidden");
+    } finally {
+      $("envApplyBtn").disabled = false;
+      $("envResetBtn").disabled = false;
+    }
+  }
+
   async function init() {
     setupResizers();
     setupEvents();
@@ -1802,8 +1890,10 @@
       if (boot.palette_stops && typeof boot.palette_stops === "object") {
         paletteStops = boot.palette_stops;
       }
-      const slurmTag = boot.slurm_available ? " · Slurm" : "";
-      $("gmtBadge").textContent = `GMT ${boot.gmt_version}${slurmTag}`;
+      updateEnvBadge(boot);
+      if (boot.gmt_available === false) {
+        showError(`GMT is not available on this server. Click "GMT missing" in the bottom-left footer to configure its path.`);
+      }
       await browseDir(boot.root_dir);
       for (const f of boot.initial_files || []) {
         await openDataset(f, true);

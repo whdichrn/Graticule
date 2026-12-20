@@ -104,7 +104,7 @@
       <div class="sidebar-footer">
         <span id="fileCount">0 files</span>
         <span class="footer-right">
-          <span id="gmtBadge"></span>
+          <button id="gmtBadge" class="env-badge-btn" type="button" title="Configure server environment (GMT / Slurm)"></button>
           <button id="stopServerBtn" class="stop-btn" type="button" title="Stop backend server">Stop</button>
         </span>
       </div>
@@ -163,16 +163,58 @@
       <div class="modal-head">
         <div>
           <h3 id="cdlTitle">CDL (ncdump -h)</h3>
-          <p id="cdlPath" class="muted small mono"></p>
         </div>
         <div class="modal-actions">
-          <label class="checkbox-inline"><input type="checkbox" id="cdlWrapChk" checked> Wrap lines</label>
-          <input id="cdlFilter" type="search" placeholder="Filter lines…">
           <button id="cdlCopyBtn" class="btn" type="button">Copy CDL</button>
           <button id="cdlCloseBtn" class="btn" type="button">Done</button>
         </div>
       </div>
+      <div class="modal-subhead">
+        <div id="cdlPath" class="cdl-path mono"></div>
+      </div>
+      <div class="modal-toolbar">
+        <input id="cdlFilter" type="search" placeholder="Filter CDL lines…">
+        <label class="checkbox-inline"><input type="checkbox" id="cdlWrapChk" checked> Wrap lines</label>
+      </div>
       <pre id="cdlText" class="code-view wrap"></pre>
+    </div>
+  </div>
+
+  <div id="envModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <div>
+          <h3>Server Environment</h3>
+          <p class="muted small">Inspect runtime paths or override GMT and Slurm settings without reconnecting.</p>
+        </div>
+        <div class="modal-actions">
+          <button id="envCloseBtn" class="btn" type="button">Close</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div class="card">
+          <div class="kv"><span>Python</span><span id="envDiagPy" class="mono muted">--</span></div>
+          <div class="kv"><span>GMT</span><span id="envDiagGmt" class="mono">--</span></div>
+          <div class="kv"><span>Ghostscript (gs)</span><span id="envDiagGs" class="mono muted">--</span></div>
+          <div class="kv"><span>Slurm</span><span id="envDiagSlurm" class="mono muted">--</span></div>
+        </div>
+        <div class="card">
+          <label class="field">GMT Executable Path<input id="envGmtInput" class="mono" type="text" placeholder="Auto-detect from PATH / Python env"></label>
+          <label class="checkbox-inline"><input id="envSlurmChk" type="checkbox" checked> Enable Slurm offloading for large datasets</label>
+          <div class="field-grid-2">
+            <label class="field">Slurm Partition<input id="envSlurmPartInput" class="mono" type="text" placeholder="Auto-detect default"></label>
+            <label class="field">Threshold (GiB)<input id="envSlurmThreshInput" type="number" min="0" step="0.1" value="1"></label>
+          </div>
+          <p class="muted small">To change remote Python or load shell modules before startup, relaunch with <code>graticule ssh --python … --remote-init "module load …"</code> or edit Advanced settings in macOS GUI Remote Backend.</p>
+        </div>
+      </div>
+      <div id="envError" class="modal-error hidden"></div>
+      <div class="modal-foot">
+        <button id="envResetBtn" class="btn" type="button">Reset to Auto</button>
+        <div class="modal-actions">
+          <button id="envApplyBtn" class="btn btn-primary" type="button">Apply</button>
+        </div>
+      </div>
     </div>
   </div>
 

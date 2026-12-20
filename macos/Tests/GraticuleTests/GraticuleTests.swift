@@ -93,10 +93,19 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(stack.entries.map(\.label), ["Full Grid", "Atlantic"])
         XCTAssertFalse(stack.canGoForward)
 
-        // Clean region labels omit trailing .0 and preserve needed decimals
-        XCTAssertEqual(RegionEntry.formatRegionLabel([112.0, 135.0, 18.0, 40.0], isGeographic: true), "112°–135°, 18°–40°")
-        XCTAssertEqual(RegionEntry.formatRegionLabel([112.5, 134.25, 18.0, 39.5], isGeographic: true), "112.5°–134.25°, 18°–39.5°")
-        XCTAssertEqual(RegionEntry.formatRegionLabel([0.0, 10.0, -5.5, 20.0], isGeographic: false), "X 0–10, Y -5.5–20")
+        // Clean region labels omit trailing .0 and use spaced en-dash (Style 1)
+        XCTAssertEqual(RegionEntry.formatRegionLabel([112.0, 135.0, 18.0, 40.0], isGeographic: true), "112° – 135°, 18° – 40°")
+        XCTAssertEqual(RegionEntry.formatRegionLabel([112.5, 134.25, 18.0, 39.5], isGeographic: true), "112.5° – 134.25°, 18° – 39.5°")
+        XCTAssertEqual(RegionEntry.formatRegionLabel([0.0, 10.0, -5.5, 20.0], isGeographic: false), "X 0 – 10, Y -5.5 – 20")
+
+        // Backward-compatible decoding of legacy SSHProfile JSON
+        let legacyJSON = Data(#"{"host":"example","rootPath":"/data","pythonPath":"/bin/python3","computePrefix":""}"#.utf8)
+        let decoded = try? JSONDecoder().decode(SSHProfile.self, from: legacyJSON)
+        XCTAssertEqual(decoded?.host, "example")
+        XCTAssertEqual(decoded?.gmtPath, "")
+        XCTAssertEqual(decoded?.remoteInit, "")
+        XCTAssertEqual(decoded?.slurmPartition, "")
+        XCTAssertEqual(decoded?.slurmThresholdGB, "")
     }
 
     @MainActor
@@ -375,7 +384,7 @@ final class GraticuleTests: XCTestCase {
 
         XCTAssertEqual(
             RegionEntry.formatRegionLabel([0.0, 1415.0, 0.0, 959.0], isGeographic: false),
-            "X 0–1415, Y 0–959"
+            "X 0 – 1415, Y 0 – 959"
         )
         XCTAssertTrue(GMTColorPalettes.builtInNames.contains("panoply"))
         XCTAssertTrue(GMTColorPalettes.builtInNames.contains("categorical"))

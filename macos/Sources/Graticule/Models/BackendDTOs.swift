@@ -801,18 +801,77 @@ struct RemoteDirectoryListing: Codable, Sendable, Equatable {
     }
 }
 
+struct ServerEnvironmentStatus: Codable, Sendable, Equatable {
+    let version: String
+    let python: String
+    let gmtAvailable: Bool
+    let gmtVersion: String
+    let gmtBin: String
+    let gmtError: String
+    let gsAvailable: Bool
+    let gsBin: String
+    let slurmEnabled: Bool
+    let slurmAvailable: Bool
+    let slurmPartition: String
+    let slurmThresholdGB: Double
+
+    enum CodingKeys: String, CodingKey {
+        case version
+        case python
+        case gmtAvailable = "gmt_available"
+        case gmtVersion = "gmt_version"
+        case gmtBin = "gmt_bin"
+        case gmtError = "gmt_error"
+        case gsAvailable = "gs_available"
+        case gsBin = "gs_bin"
+        case slurmEnabled = "slurm_enabled"
+        case slurmAvailable = "slurm_available"
+        case slurmPartition = "slurm_partition"
+        case slurmThresholdGB = "slurm_threshold_gb"
+    }
+}
+
 struct SSHProfile: Codable, Sendable, Equatable, Identifiable {
     var id: String { "\(host)::\(rootPath)" }
     var host: String
     var rootPath: String
     var pythonPath: String
     var computePrefix: String
+    var gmtPath: String
+    var remoteInit: String
+    var slurmPartition: String
+    var slurmThresholdGB: String
 
-    init(host: String, rootPath: String, pythonPath: String = "", computePrefix: String = "") {
+    init(
+        host: String,
+        rootPath: String,
+        pythonPath: String = "",
+        computePrefix: String = "",
+        gmtPath: String = "",
+        remoteInit: String = "",
+        slurmPartition: String = "",
+        slurmThresholdGB: String = ""
+    ) {
         self.host = host
         self.rootPath = rootPath
         self.pythonPath = pythonPath
         self.computePrefix = computePrefix
+        self.gmtPath = gmtPath
+        self.remoteInit = remoteInit
+        self.slurmPartition = slurmPartition
+        self.slurmThresholdGB = slurmThresholdGB
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.host = try c.decode(String.self, forKey: .host)
+        self.rootPath = try c.decodeIfPresent(String.self, forKey: .rootPath) ?? ""
+        self.pythonPath = try c.decodeIfPresent(String.self, forKey: .pythonPath) ?? ""
+        self.computePrefix = try c.decodeIfPresent(String.self, forKey: .computePrefix) ?? ""
+        self.gmtPath = try c.decodeIfPresent(String.self, forKey: .gmtPath) ?? ""
+        self.remoteInit = try c.decodeIfPresent(String.self, forKey: .remoteInit) ?? ""
+        self.slurmPartition = try c.decodeIfPresent(String.self, forKey: .slurmPartition) ?? ""
+        self.slurmThresholdGB = try c.decodeIfPresent(String.self, forKey: .slurmThresholdGB) ?? ""
     }
 
     var displayLabel: String {

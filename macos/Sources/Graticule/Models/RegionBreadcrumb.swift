@@ -51,13 +51,13 @@ struct RegionEntry: Identifiable, Sendable, Equatable {
             let e = formatRegionNumber(region[1], maxDecimals: 3)
             let s = formatRegionNumber(region[2], maxDecimals: 3)
             let n = formatRegionNumber(region[3], maxDecimals: 3)
-            return "\(w)°–\(e)°, \(s)°–\(n)°"
+            return "\(w)° – \(e)°, \(s)° – \(n)°"
         }
         let w = formatRegionNumber(region[0], maxDecimals: 4)
         let e = formatRegionNumber(region[1], maxDecimals: 4)
         let s = formatRegionNumber(region[2], maxDecimals: 4)
         let n = formatRegionNumber(region[3], maxDecimals: 4)
-        return "X \(w)–\(e), Y \(s)–\(n)"
+        return "X \(w) – \(e), Y \(s) – \(n)"
     }
 }
 
