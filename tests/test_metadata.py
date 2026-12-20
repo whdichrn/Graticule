@@ -58,3 +58,13 @@ def test_1d_coordinates_included_in_variables_and_cdl(grids):
     cdl = format_cdl(meta)
     assert 'lon(lon)' in cdl
     assert 'lat(lat)' in cdl
+
+
+def test_dimensionless_units_omitted_from_display_title():
+    from graticule.backend.nc_reader import VarMeta
+    v1 = VarMeta(name='tid', dimensions=['lat', 'lon'], shape=(2, 2), dtype='int8',
+                 attrs={'long_name': 'Type Identifier', 'units': '1'})
+    v2 = VarMeta(name='z', dimensions=['lat', 'lon'], shape=(2, 2), dtype='float32',
+                 attrs={'long_name': 'Elevation', 'units': 'm'})
+    assert v1.display_title == 'Type Identifier'
+    assert v2.display_title == 'Elevation (m)'

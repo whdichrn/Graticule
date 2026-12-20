@@ -95,6 +95,13 @@
     $("statusReadout").textContent = msg;
   }
 
+  function formatAttrText(raw) {
+    return String(raw ?? "")
+      .replace(/\\r\\n/g, "\n")
+      .replace(/\\n/g, "\n")
+      .replace(/\\t/g, "\t");
+  }
+
   function escapeHtml(s) {
     return String(s ?? "")
       .replace(/&/g, "&amp;")
@@ -486,10 +493,13 @@
 
     for (const meta of state.datasets.values()) {
       const matches = (v) => !q || v.name.toLowerCase().includes(q) || (v.display_title || "").toLowerCase().includes(q);
-      const plottables = meta.variables.filter((v) => v.is_2d_plotable && matches(v));
-      const others = meta.variables.filter((v) => !v.is_2d_plotable && matches(v));
+      const allPlottables = meta.variables.filter((v) => v.is_2d_plotable || v.is_track);
+      const plottables = allPlottables.filter(matches);
+      const showOthers = Boolean(q) || allPlottables.length === 0;
+      const others = showOthers ? meta.variables.filter((v) => !(v.is_2d_plotable || v.is_track) && matches(v)) : [];
       if (q && !plottables.length && !others.length && !meta.file_name.toLowerCase().includes(q)) continue;
 
+      const shownCount = allPlottables.length > 0 ? allPlottables.length : meta.variables.length;
       const dsExpanded = Boolean(q) || state.expandedDatasets.has(meta.file_path);
       const dsSelected = state.inspected?.kind === "dataset" && state.inspected.path === meta.file_path;
       const toggleDataset = () => {
@@ -500,7 +510,7 @@
       addRow(
         "dataset",
         meta.file_name,
-        `${meta.variables.length} var${meta.variables.length === 1 ? "" : "s"}`,
+        `${shownCount} var${shownCount === 1 ? "" : "s"}`,
         dsSelected,
         false,
         dsExpanded ? "▾" : "▸",
@@ -909,7 +919,7 @@
       if (v.attrs?.length) {
         html += `<div class="card-title">Variable Attributes</div><div class="card">`;
         for (const [k, val] of v.attrs) {
-          html += `<div class="attr-row"><span class="attr-key">${escapeHtml(k)}</span><span class="attr-val">${escapeHtml(val)}</span></div>`;
+          html += `<div class="attr-row"><span class="attr-key">${escapeHtml(k)}</span><span class="attr-val">${escapeHtml(formatAttrText(val))}</span></div>`;
         }
         html += `</div>`;
       }
@@ -932,7 +942,7 @@
     if (meta.global_attrs?.length) {
       html += `<div class="card-title">Global Attributes</div><div class="card">`;
       for (const [k, val] of meta.global_attrs) {
-        html += `<div class="attr-row"><span class="attr-key">${escapeHtml(k)}</span><span class="attr-val">${escapeHtml(val)}</span></div>`;
+        html += `<div class="attr-row"><span class="attr-key">${escapeHtml(k)}</span><span class="attr-val">${escapeHtml(formatAttrText(val))}</span></div>`;
       }
       html += `</div>`;
     }

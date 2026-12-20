@@ -55,6 +55,13 @@ struct DatasetInfoView: View {
             .textSelection(.enabled)
     }
 
+    private func formatAttributeText(_ raw: String) -> String {
+        raw
+            .replacingOccurrences(of: "\\r\\n", with: "\n")
+            .replacingOccurrences(of: "\\n", with: "\n")
+            .replacingOccurrences(of: "\\t", with: "\t")
+    }
+
     private func text(_ value: String) -> some View {
         Text(value)
             .font(.callout)
@@ -129,7 +136,7 @@ struct DatasetInfoView: View {
             }
         }
         if let title = dataset.globalAttrs.first(where: { $0.key == "title" })?.value, !title.isEmpty {
-            text(title)
+            text(formatAttributeText(title))
         }
         section("Dataset") {
             field("Variables", count == dataset.variables.count ? "\(count) plottable" : "\(count) of \(dataset.variables.count) plottable")
@@ -203,17 +210,23 @@ struct DatasetInfoView: View {
                 field(variable.isGeographic ? "Latitude" : "Y", y)
             }
             if let range = variable.vRange, range.count == 2 {
-                field("Metadata range", String(format: "%.6g … %.6g", range[0], range[1]))
+                let lo = RegionEntry.formatRegionNumber(range[0], maxDecimals: 6)
+                let hi = RegionEntry.formatRegionNumber(range[1], maxDecimals: 6)
+                field("Metadata range", "\(lo) – \(hi)")
             }
         }
         if let x = variable.xRange, x.count == 2, let y = variable.yRange, y.count == 2 {
             section("Map extent") {
-                field(variable.isGeographic ? "Longitude" : "X", String(format: "%.6g … %.6g", x[0], x[1]))
-                field(variable.isGeographic ? "Latitude" : "Y", String(format: "%.6g … %.6g", y[0], y[1]))
+                let x0 = RegionEntry.formatRegionNumber(x[0], maxDecimals: 4)
+                let x1 = RegionEntry.formatRegionNumber(x[1], maxDecimals: 4)
+                let y0 = RegionEntry.formatRegionNumber(y[0], maxDecimals: 4)
+                let y1 = RegionEntry.formatRegionNumber(y[1], maxDecimals: 4)
+                field(variable.isGeographic ? "Longitude" : "X", "\(x0) – \(x1)")
+                field(variable.isGeographic ? "Latitude" : "Y", "\(y0) – \(y1)")
             }
         }
         if let comment = variable.attrs.first(where: { $0.key == "comment" })?.value, !comment.isEmpty {
-            text(comment)
+            text(formatAttributeText(comment))
         }
         if !variable.flagValues.isEmpty {
             section("Flag definitions") {
@@ -267,7 +280,7 @@ struct DatasetInfoView: View {
             DisclosureGroup("\(label) (\(attrs.count))") {
                 ForEach(attrs) { attr in
                     Divider()
-                    field(attr.key, attr.value)
+                    field(attr.key, formatAttributeText(attr.value))
                 }
             }
         }

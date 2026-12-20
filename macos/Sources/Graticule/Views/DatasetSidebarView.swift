@@ -505,7 +505,11 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 let dsNode = cachedNode(id: dsID, kind: .dataset(dataset))
                 var dsChildren: [OutlineNode] = []
 
-                for (isPlottable, variables) in [(true, plotables), (false, nonPlotables)] {
+                let showNonPlotables = !query.isEmpty || dataset.plotableVariables.isEmpty
+                let sections: [(Bool, [VarMeta])] = showNonPlotables
+                    ? [(true, plotables), (false, nonPlotables)]
+                    : [(true, plotables)]
+                for (isPlottable, variables) in sections {
                     let groups = Dictionary(grouping: variables, by: \.groupPath)
                     for path in groups.keys.sorted() {
                         guard let members = groups[path] else { continue }
@@ -651,10 +655,12 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
 
             switch node.kind {
             case .dataset(let dataset):
+                let pCount = dataset.plotableVariables.count
+                let shownCount = pCount > 0 ? pCount : dataset.variables.count
                 cell.configure(
                     symbolName: "doc.text",
                     title: dataset.fileName,
-                    detail: "\(dataset.variables.count) var\(dataset.variables.count == 1 ? "" : "s")",
+                    detail: "\(shownCount) var\(shownCount == 1 ? "" : "s")",
                     isGroup: false,
                     isDataset: true,
                     isPlotable: false,

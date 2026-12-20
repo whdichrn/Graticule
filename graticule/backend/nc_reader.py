@@ -49,8 +49,9 @@ class VarMeta:
     def display_title(self) -> str:
         long_name = self.attrs.get("long_name") or self.attrs.get("standard_name") or self.name
         units = self.attrs.get("units")
-        if units:
-            return f"{long_name} ({units})"
+        unit_str = str(units).strip() if units is not None else ""
+        if unit_str and unit_str.lower() not in ("1", "none", "unitless", "-"):
+            return f"{long_name} ({unit_str})"
         return str(long_name)
 
 

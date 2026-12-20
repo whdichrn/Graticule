@@ -1294,7 +1294,8 @@ final class WorkspaceManager: ObservableObject {
                     if meta.plotableVariables.isEmpty {
                         targetSession.statusText = "No plottable grid or track found. See Info for details."
                     } else {
-                        targetSession.statusText = "\(meta.plotableVariables.count) plottable variables · Double-click to plot"
+                        let n = meta.plotableVariables.count
+                        targetSession.statusText = "\(n) plottable variable\(n == 1 ? "" : "s") · Double-click to plot"
                     }
                 }
             } catch {
