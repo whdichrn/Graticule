@@ -27,7 +27,47 @@
     lastScript: "",
     activeTab: "info",
     recommendations: [],
+    advancedOpen: false,
   };
+
+  const PALETTE_STOPS = {
+    panoply: ["rgb(8,36,166)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    turbo: ["rgb(48,18,59)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    rainbow: ["#8e24aa", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    seis: ["rgb(166,0,33)", "#ff9500", "#ffd60a", "#ffffff", "#00c8ff", "#007aff"],
+    polar: ["rgb(13,64,191)", "#00c8ff", "#ffffff", "#ff9500", "rgb(191,26,26)"],
+    jet: ["rgb(0,0,128)", "#007aff", "#00c8ff", "#ffd60a", "#ff3b30", "rgb(128,0,0)"],
+    vik: ["rgb(0,18,97)", "rgb(69,148,204)", "#ffffff", "rgb(199,89,46)", "rgb(89,0,8)"],
+    roma: ["rgb(125,23,10)", "#ff9500", "rgb(217,235,166)", "#30b0c7", "rgb(20,51,122)"],
+    batlow: ["rgb(3,26,89)", "rgb(28,89,97)", "rgb(125,130,51)", "rgb(230,156,122)", "rgb(252,207,204)"],
+    viridis: ["rgb(69,0,84)", "rgb(48,105,143)", "rgb(54,184,120)", "rgb(252,232,38)"],
+    plasma: ["rgb(13,8,135)", "rgb(125,3,168)", "rgb(204,71,120)", "rgb(247,148,64)", "rgb(240,250,33)"],
+    relief: ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
+    topo: ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
+    haxby: ["rgb(10,0,121)", "rgb(0,23,211)", "rgb(22,164,253)", "rgb(103,231,231)", "rgb(189,250,165)", "rgb(250,205,98)", "rgb(242,83,81)", "rgb(246,181,177)", "rgb(255,254,253)"],
+    ocean: ["rgb(5,15,56)", "rgb(10,64,133)", "rgb(33,140,191)", "rgb(148,224,235)"],
+    magma: ["#000000", "rgb(82,18,125)", "rgb(184,54,120)", "rgb(252,138,97)", "rgb(252,252,191)"],
+    inferno: ["#000000", "rgb(87,15,110)", "rgb(186,54,84)", "rgb(250,140,10)", "rgb(252,255,163)"],
+    gray: ["#000000", "#8e8e93", "#ffffff"],
+    categorical: ["rgb(31,120,181)", "rgb(255,128,13)", "rgb(43,161,43)", "rgb(214,38,41)", "rgb(148,102,189)", "rgb(23,191,207)"],
+  };
+
+  function paletteGradient(name, reverse = false) {
+    const key = String(name || "").trim().toLowerCase();
+    const raw = PALETTE_STOPS[key] || ["#5856d6", "#007aff", "#30b0c7", "#ff9500", "#ff3b30"];
+    const stops = reverse ? [...raw].reverse() : raw;
+    return `linear-gradient(90deg, ${stops.join(", ")})`;
+  }
+
+  function appendGmtConf(existing, pair) {
+    const key = pair.split("=")[0].trim();
+    const entries = String(existing || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter((s) => s && !s.startsWith(`${key}=`));
+    entries.push(pair);
+    return entries.join(", ");
+  }
 
   const $ = (id) => document.getElementById(id);
 
@@ -165,6 +205,9 @@
       frame_sides: "WSen",
       x_interval: 0,
       y_interval: 0,
+      title_size: 14,
+      annotation_size: 10,
+      label_size: 11,
       symmetric_cpt: Boolean(v.default_symmetric),
       coast_resolution: "l",
       coast_pen: "0.4p,gray25",
@@ -423,10 +466,8 @@
     if (enabled && state.plotted) {
       const meta = state.datasets.get(state.plotted.path);
       $("headerTitle").textContent = `${state.plotted.varName} — ${meta?.file_name || ""}`;
-      $("hudBar").classList.remove("hidden");
     } else {
       $("headerTitle").textContent = "";
-      $("hudBar").classList.add("hidden");
     }
   }
 
@@ -586,12 +627,20 @@
   }
 
   function renderSliceControls() {
+    const bar = $("sliceBar");
     const box = $("sliceControls");
     box.innerHTML = "";
-    if (!state.plotted) return;
+    if (!state.plotted) {
+      bar.classList.add("hidden");
+      return;
+    }
     const meta = state.datasets.get(state.plotted.path);
     const v = meta?.variables.find((item) => item.name === state.plotted.varName);
-    if (!meta || !v || !v.slice_dims?.length) return;
+    if (!meta || !v || !v.slice_dims?.length) {
+      bar.classList.add("hidden");
+      return;
+    }
+    bar.classList.remove("hidden");
     for (const dim of v.slice_dims) {
       const size = Math.max(1, meta.dimensions[dim] || 1);
       const cur = state.plotted.config.slice_indices[dim] || 0;
@@ -780,21 +829,24 @@
     const panel = $("tabStyle");
     if (!state.plotted) { panel.innerHTML = ""; return; }
     const cfg = state.plotted.config;
-    const cpts = state.bootstrap?.cpts || ["panoply", "turbo", "haxby", "polar", "categorical"];
+    const cpts = state.bootstrap?.cpts || Object.keys(PALETTE_STOPS);
+    const isBuiltIn = cpts.includes(cfg.cpt);
     const mode = cfg.cpt_categorical ? "categorical" : (cfg.cpt_continuous ? "continuous" : "discrete");
     const lo = cfg.cpt_range ? cfg.cpt_range[0] : "";
     const hi = cfg.cpt_range ? cfg.cpt_range[1] : "";
     panel.innerHTML = `
       <div class="card-title">Palette (-C)</div>
       <div class="card">
-        <label class="field">Palette<select id="cptSelect">${cpts.map((c) => `<option value="${escapeHtml(c)}" ${cfg.cpt === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}</select></label>
+        <label class="field">Palette<select id="cptSelect">${cpts.map((c) => `<option value="${escapeHtml(c)}" ${cfg.cpt === c ? "selected" : ""}>${escapeHtml(c)}</option>`).join("")}${isBuiltIn ? "" : `<option value="${escapeHtml(cfg.cpt)}" selected>Custom: ${escapeHtml(cfg.cpt)}</option>`}</select></label>
+        <div id="palettePreviewBar" class="palette-bar" style="background: ${paletteGradient(cfg.cpt, cfg.cpt_reverse)};"></div>
+        <label class="field">Custom CPT name / path<input id="cptCustomInput" type="text" placeholder="e.g. SCM/roma or /path/to.cpt" value="${escapeHtml(cfg.cpt)}"></label>
         <label class="field">Mode<select id="cptModeSelect">
           <option value="continuous" ${mode === "continuous" ? "selected" : ""}>Continuous</option>
           <option value="discrete" ${mode === "discrete" ? "selected" : ""}>Discrete</option>
           <option value="categorical" ${mode === "categorical" ? "selected" : ""}>Categorical</option>
         </select></label>
         ${mode === "discrete" ? `<label class="field">Levels<input id="cptLevels" type="number" min="2" max="256" value="${cfg.cpt_levels}"></label>` : ""}
-        <label class="checkbox-inline"><input id="cptRevChk" type="checkbox" ${cfg.cpt_reverse ? "checked" : ""}> Reverse Palette</label>
+        <label class="checkbox-inline"><input id="cptRevChk" type="checkbox" ${cfg.cpt_reverse ? "checked" : ""}> Reverse Palette (-Ic)</label>
       </div>
       <div class="card-title">Color Range (-T)</div>
       <div class="card">
@@ -808,13 +860,71 @@
           <button id="scanSymBtn" class="btn" type="button">±A</button>
         </div>
       </div>
-      <div class="card-title">Labels & Preview</div>
+      <div class="card-title">Labels</div>
       <div class="card">
         <label class="field">Title<input id="titleInput" type="text" value="${escapeHtml(cfg.title)}"></label>
         <label class="field">Colorbar Label<input id="cbLabelInput" type="text" value="${escapeHtml(cfg.colorbar_title)}"></label>
-        <label class="field">Preview DPI<input id="dpiInput" type="number" min="72" max="300" step="25" value="${cfg.dpi}"></label>
-      </div>`;
-    $("cptSelect").onchange = (e) => { cfg.cpt = e.target.value; scheduleRender(120); };
+        <label class="field">NaN Color<input id="nanColorInput" type="text" value="${escapeHtml(cfg.nan_color || "gray90")}"></label>
+      </div>
+      <details id="advDetails" class="card advanced-card" ${state.advancedOpen ? "open" : ""}>
+        <summary>Advanced GMT Options</summary>
+        <div class="advanced-body">
+          <div class="field-grid-2">
+            <label class="field">Title Size (pt)<input id="advTitleSize" type="number" min="6" max="48" step="1" value="${cfg.title_size ?? 14}"></label>
+            <label class="field">Tick Size (pt)<input id="advAnnSize" type="number" min="6" max="36" step="1" value="${cfg.annotation_size ?? 10}"></label>
+            <label class="field">Label Size (pt)<input id="advLabelSize" type="number" min="6" max="36" step="1" value="${cfg.label_size ?? 11}"></label>
+            <label class="field">Preview DPI<input id="dpiInput" type="number" min="72" max="600" step="25" value="${cfg.dpi}"></label>
+          </div>
+          <div class="field-grid-2">
+            <label class="field">X Ticks (0=Auto)<input id="advXInt" type="number" min="0" step="any" value="${cfg.x_interval ?? 0}"></label>
+            <label class="field">Y Ticks (0=Auto)<input id="advYInt" type="number" min="0" step="any" value="${cfg.y_interval ?? 0}"></label>
+          </div>
+          <div class="field-grid-2">
+            <label class="field">Frame Sides<input id="advFrameSides" type="text" value="${escapeHtml(cfg.frame_sides || "WSen")}"></label>
+            <label class="field">Coast Resolution<select id="advCoastRes">
+              <option value="c" ${cfg.coast_resolution === "c" ? "selected" : ""}>Crude (c)</option>
+              <option value="l" ${cfg.coast_resolution === "l" ? "selected" : ""}>Low (l)</option>
+              <option value="i" ${cfg.coast_resolution === "i" ? "selected" : ""}>Intermediate (i)</option>
+              <option value="h" ${cfg.coast_resolution === "h" ? "selected" : ""}>High (h)</option>
+              <option value="f" ${cfg.coast_resolution === "f" ? "selected" : ""}>Full (f)</option>
+            </select></label>
+          </div>
+          <label class="field">Coast Pen<input id="advCoastPen" type="text" value="${escapeHtml(cfg.coast_pen || "0.4p,gray25")}"></label>
+          <label class="field">Grid Resampling<select id="advInterp">
+            <option value="c" ${cfg.interpolation === "c" ? "selected" : ""}>Bicubic (c)</option>
+            <option value="l" ${cfg.interpolation === "l" ? "selected" : ""}>Bilinear (l)</option>
+            <option value="n" ${cfg.interpolation === "n" ? "selected" : ""}>Nearest neighbor (n)</option>
+            <option value="b" ${cfg.interpolation === "b" ? "selected" : ""}>B-spline (b)</option>
+          </select></label>
+          <label class="checkbox-inline"><input id="advPreviewChk" type="checkbox" ${cfg.preview ? "checked" : ""}> Fast preview for large grids</label>
+          <label class="field">grdimage / plot args<input id="advExtraArgs" class="mono" type="text" value="${escapeHtml(cfg.extra_args || "")}"></label>
+          <label class="field">makecpt args<input id="advMakecptArgs" class="mono" type="text" value="${escapeHtml(cfg.makecpt_args || "")}"></label>
+          <label class="field">coast args<input id="advCoastArgs" class="mono" type="text" value="${escapeHtml(cfg.coast_args || "")}"></label>
+          <label class="field">colorbar args<input id="advColorbarArgs" class="mono" type="text" value="${escapeHtml(cfg.colorbar_args || "")}"></label>
+          <label class="field">gmt.conf<input id="advGmtConf" class="mono" type="text" placeholder="KEY=val, KEY=val" value="${escapeHtml(cfg.gmt_conf || "")}"></label>
+          <div class="btn-row">
+            <button id="presetPlainBtn" class="btn-xs" type="button">Plain Frame</button>
+            <button id="presetDmsBtn" class="btn-xs" type="button">D:M:S</button>
+            <button id="advClearBtn" class="btn-xs" type="button" style="margin-left:auto">Clear</button>
+          </div>
+        </div>
+      </details>`;
+    const updatePreviewBar = () => {
+      $("palettePreviewBar").style.background = paletteGradient(cfg.cpt, cfg.cpt_reverse);
+    };
+    $("cptSelect").onchange = (e) => {
+      cfg.cpt = e.target.value;
+      $("cptCustomInput").value = cfg.cpt;
+      updatePreviewBar();
+      scheduleRender(120);
+    };
+    $("cptCustomInput").onchange = (e) => {
+      const next = e.target.value.trim();
+      if (!next) return;
+      cfg.cpt = next;
+      renderStylePanel();
+      scheduleRender(120);
+    };
     $("cptModeSelect").onchange = (e) => {
       const m = e.target.value;
       cfg.cpt_categorical = m === "categorical";
@@ -824,7 +934,7 @@
       scheduleRender(120);
     };
     $("cptLevels")?.addEventListener("change", (e) => { cfg.cpt_levels = Math.max(2, Math.min(256, Number(e.target.value) || 16)); scheduleRender(120); });
-    $("cptRevChk").onchange = (e) => { cfg.cpt_reverse = e.target.checked; scheduleRender(120); };
+    $("cptRevChk").onchange = (e) => { cfg.cpt_reverse = e.target.checked; updatePreviewBar(); scheduleRender(120); };
     $("applyRangeBtn").onclick = () => {
       const a = $("rangeMin").value.trim(), b = $("rangeMax").value.trim();
       if (!a || !b) { cfg.cpt_range = null; }
@@ -856,7 +966,44 @@
     $("scanSymBtn").onclick = () => doScan(true);
     $("titleInput").onchange = (e) => { cfg.title = e.target.value; scheduleRender(200); };
     $("cbLabelInput").onchange = (e) => { cfg.colorbar_title = e.target.value; scheduleRender(200); };
-    $("dpiInput").onchange = (e) => { cfg.dpi = Math.max(72, Math.min(300, Number(e.target.value) || 150)); scheduleRender(200); };
+    $("nanColorInput").onchange = (e) => { cfg.nan_color = e.target.value.trim() || "gray90"; scheduleRender(200); };
+
+    $("advDetails").addEventListener("toggle", (e) => { state.advancedOpen = e.target.open; });
+    $("advTitleSize").onchange = (e) => { cfg.title_size = Math.max(6, Math.min(48, Number(e.target.value) || 14)); scheduleRender(180); };
+    $("advAnnSize").onchange = (e) => { cfg.annotation_size = Math.max(6, Math.min(36, Number(e.target.value) || 10)); scheduleRender(180); };
+    $("advLabelSize").onchange = (e) => { cfg.label_size = Math.max(6, Math.min(36, Number(e.target.value) || 11)); scheduleRender(180); };
+    $("dpiInput").onchange = (e) => { cfg.dpi = Math.max(72, Math.min(600, Number(e.target.value) || 150)); scheduleRender(200); };
+    $("advXInt").onchange = (e) => { cfg.x_interval = Math.max(0, Number(e.target.value) || 0); scheduleRender(180); };
+    $("advYInt").onchange = (e) => { cfg.y_interval = Math.max(0, Number(e.target.value) || 0); scheduleRender(180); };
+    $("advFrameSides").onchange = (e) => { cfg.frame_sides = e.target.value.trim() || "WSen"; scheduleRender(180); };
+    $("advCoastRes").onchange = (e) => { cfg.coast_resolution = e.target.value; scheduleRender(160); };
+    $("advCoastPen").onchange = (e) => { cfg.coast_pen = e.target.value.trim() || "0.4p,gray25"; scheduleRender(180); };
+    $("advInterp").onchange = (e) => { cfg.interpolation = e.target.value; scheduleRender(160); };
+    $("advPreviewChk").onchange = (e) => { cfg.preview = e.target.checked; scheduleRender(160); };
+    $("advExtraArgs").onchange = (e) => { cfg.extra_args = e.target.value.trim(); scheduleRender(200); };
+    $("advMakecptArgs").onchange = (e) => { cfg.makecpt_args = e.target.value.trim(); scheduleRender(200); };
+    $("advCoastArgs").onchange = (e) => { cfg.coast_args = e.target.value.trim(); scheduleRender(200); };
+    $("advColorbarArgs").onchange = (e) => { cfg.colorbar_args = e.target.value.trim(); scheduleRender(200); };
+    $("advGmtConf").onchange = (e) => { cfg.gmt_conf = e.target.value.trim(); scheduleRender(200); };
+    $("presetPlainBtn").onclick = () => {
+      cfg.gmt_conf = appendGmtConf(cfg.gmt_conf, "MAP_FRAME_TYPE=plain");
+      $("advGmtConf").value = cfg.gmt_conf;
+      scheduleRender(150);
+    };
+    $("presetDmsBtn").onclick = () => {
+      cfg.gmt_conf = appendGmtConf(cfg.gmt_conf, "FORMAT_GEO_MAP=ddd:mm:ssF");
+      $("advGmtConf").value = cfg.gmt_conf;
+      scheduleRender(150);
+    };
+    $("advClearBtn").onclick = () => {
+      cfg.extra_args = "";
+      cfg.makecpt_args = "";
+      cfg.coast_args = "";
+      cfg.colorbar_args = "";
+      cfg.gmt_conf = "";
+      ["advExtraArgs", "advMakecptArgs", "advCoastArgs", "advColorbarArgs", "advGmtConf"].forEach((id) => { $(id).value = ""; });
+      scheduleRender(150);
+    };
   }
 
   async function downloadPublication(format) {
@@ -894,6 +1041,7 @@
     $("toggleBrowserBtn").onclick = () => {
       const fb = $("fileBrowser");
       const hidden = fb.classList.toggle("hidden");
+      $("browserResizer").classList.toggle("hidden", hidden);
       $("toggleBrowserBtn").textContent = hidden ? "Show" : "Hide";
     };
     $("dirUpBtn").onclick = () => state.dirParent && browseDir(state.dirParent);
@@ -1082,7 +1230,84 @@
     });
   }
 
+  function setupResizers() {
+    const root = document.documentElement;
+    const clamp = (val, lo, hi) => Math.max(lo, Math.min(hi, Math.round(val)));
+    const readNum = (key, fallback, lo, hi) => {
+      try {
+        const raw = localStorage.getItem(key);
+        const n = raw == null ? NaN : Number(raw);
+        return Number.isFinite(n) ? clamp(n, lo, hi) : fallback;
+      } catch (_) {
+        return fallback;
+      }
+    };
+    const saveNum = (key, val) => {
+      try { localStorage.setItem(key, String(Math.round(val))); } catch (_) {}
+    };
+
+    let sidebarW = readNum("graticule.sidebarW", 270, 180, 520);
+    let inspectorW = readNum("graticule.inspectorW", 295, 230, 520);
+    let browserH = readNum("graticule.browserH", 190, 80, 460);
+    root.style.setProperty("--sidebar-w", `${sidebarW}px`);
+    root.style.setProperty("--inspector-w", `${inspectorW}px`);
+    root.style.setProperty("--browser-h", `${browserH}px`);
+
+    const bindDrag = (el, cursorClass, onStart, onMove, onEnd) => {
+      if (!el) return;
+      el.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        el.classList.add("dragging");
+        document.body.classList.add(cursorClass);
+        const origin = onStart(e);
+        const move = (ev) => onMove(ev, origin);
+        const up = () => {
+          el.classList.remove("dragging");
+          document.body.classList.remove(cursorClass);
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+          onEnd?.();
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      });
+    };
+
+    bindDrag(
+      $("leftResizer"),
+      "resizing-col",
+      (e) => ({ x: e.clientX, startW: sidebarW }),
+      (e, o) => {
+        sidebarW = clamp(o.startW + (e.clientX - o.x), 180, 520);
+        root.style.setProperty("--sidebar-w", `${sidebarW}px`);
+      },
+      () => saveNum("graticule.sidebarW", sidebarW)
+    );
+    bindDrag(
+      $("rightResizer"),
+      "resizing-col",
+      (e) => ({ x: e.clientX, startW: inspectorW }),
+      (e, o) => {
+        inspectorW = clamp(o.startW - (e.clientX - o.x), 230, 520);
+        root.style.setProperty("--inspector-w", `${inspectorW}px`);
+      },
+      () => saveNum("graticule.inspectorW", inspectorW)
+    );
+    bindDrag(
+      $("browserResizer"),
+      "resizing-row",
+      (e) => ({ y: e.clientY, startH: browserH }),
+      (e, o) => {
+        browserH = clamp(o.startH + (e.clientY - o.y), 80, 460);
+        root.style.setProperty("--browser-h", `${browserH}px`);
+      },
+      () => saveNum("graticule.browserH", browserH)
+    );
+  }
+
   async function init() {
+    setupResizers();
     setupEvents();
     try {
       const boot = await apiGet("/api/bootstrap");

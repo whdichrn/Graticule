@@ -105,9 +105,23 @@ struct PlotCanvasContainerView: View {
             }
 
             if session.config != nil {
-                Divider()
-                canvasFooter
+                let variable = workspace.variable(named: session.variableName, inDataset: session.datasetPath)
+                let sliceDims = variable?.sliceDims ?? []
+                if !sliceDims.isEmpty, let dataset = workspace.dataset(for: session.datasetPath) {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(sliceDims, id: \.self) { dim in
+                            sliceRow(dim: dim, dataset: dataset)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 7)
+                    .frame(maxWidth: .infinity)
+                    .background(.bar)
+                }
             }
+            Divider()
+            canvasStatusBar
         }
     }
 
@@ -188,28 +202,17 @@ struct PlotCanvasContainerView: View {
     }
 
     @ViewBuilder
-    private var canvasFooter: some View {
-        let dataset = workspace.dataset(for: session.datasetPath)
+    private var canvasStatusBar: some View {
         let variable = workspace.variable(named: session.variableName, inDataset: session.datasetPath)
-        let sliceDims = variable?.sliceDims ?? []
         let isGeo = session.config?.isGeographic ?? true
 
-        VStack(alignment: .leading, spacing: 8) {
-            if !sliceDims.isEmpty, let dataset {
-                ForEach(sliceDims, id: \.self) { dim in
-                    sliceRow(dim: dim, dataset: dataset)
-                }
-                Divider()
-            }
-
-            CanvasStatus(
-                readout: session.readout, rpc: workspace.rpc, render: session.currentRender,
-                variable: variable, isGeographic: isGeo, isRendering: session.isRendering,
-                status: session.statusText
-            )
-        }
+        CanvasStatus(
+            readout: session.readout, rpc: workspace.rpc, render: session.currentRender,
+            variable: variable, isGeographic: isGeo, isRendering: session.isRendering,
+            status: session.statusText
+        )
         .padding(.horizontal, 14)
-        .padding(.vertical, 9)
+        .frame(height: 32)
         .frame(maxWidth: .infinity)
         .background(.bar)
     }

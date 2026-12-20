@@ -65,6 +65,7 @@
           </div>
           <div id="fileList" class="file-list"></div>
         </div>
+        <div id="browserResizer" class="resizer-h" role="separator" aria-orientation="horizontal" aria-label="Resize Server Files panel"></div>
       </div>
 
       <div class="sidebar-filter">
@@ -78,6 +79,8 @@
         <span id="gmtBadge"></span>
       </div>
     </aside>
+
+    <div id="leftResizer" class="resizer-v" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
 
     <section class="canvas-pane">
       <div id="breadcrumbBar" class="breadcrumb-bar hidden"></div>
@@ -96,8 +99,10 @@
         <div id="loadingOverlay" class="loading-overlay hidden">Rendering with GMT…</div>
       </div>
 
-      <div id="hudBar" class="hud-bar hidden">
+      <div id="sliceBar" class="slice-bar hidden">
         <div id="sliceControls" class="slice-controls"></div>
+      </div>
+      <div id="hudBar" class="hud-bar">
         <div class="hud-readout">
           <span id="coordReadout" class="mono">Lon --  Lat --</span>
           <span id="valueReadout" class="mono"></span>
@@ -107,6 +112,8 @@
         </div>
       </div>
     </section>
+
+    <div id="rightResizer" class="resizer-v" role="separator" aria-orientation="vertical" aria-label="Resize inspector"></div>
 
     <aside id="inspector" class="inspector">
       <div class="segmented inspector-tabs" role="tablist">
