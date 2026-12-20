@@ -18,7 +18,7 @@
     {
       "heading": "Using Graticule from the Shell",
       "items": [
-        "Install the CLI once from the macOS menu: **Graticule → Install 'graticule' Command…**.",
+        "Install the CLI once from the macOS menu: **Graticule → Install 'graticule' Command…**",
         "Open a local dataset or folder in the desktop app: `graticule data.nc` or `graticule ./models`.",
         "Launch the browser interface instead: `graticule --web data.nc` (or `graticule --web ./models`).",
         "Start a standalone browser session without auto-opening a window: `graticule --serve --port 8765 ./models`."

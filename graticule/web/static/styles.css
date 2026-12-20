@@ -615,7 +615,7 @@ details.advanced-card[open] > summary::after { content: "▾"; }
   text-align: center;
 }
 .whats-new-body {
-  max-height: min(62vh, 460px);
+  max-height: min(74vh, 580px);
   overflow: auto;
 }
 .whats-new-subtitle { font-size: 13px; font-weight: 600; color: var(--text); margin-bottom: 10px; }

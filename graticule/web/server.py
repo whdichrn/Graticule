@@ -2,7 +2,9 @@
 
 import argparse
 from collections import OrderedDict
+import email.utils
 import getpass
+import hashlib
 import hmac
 import io
 from http import cookies
@@ -50,10 +52,10 @@ _LOGIN_HTML = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Graticule — Sign In</title>
-<link rel="shortcut icon" href="/favicon.ico?v=0.9.0">
+<link rel="icon" href="/favicon.ico?v=0.9.0" sizes="any">
 <link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png?v=0.9.0">
 <link rel="icon" type="image/png" sizes="64x64" href="/static/favicon-64.png?v=0.9.0">
-<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png?v=0.9.0">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=0.9.0">
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
@@ -187,6 +189,18 @@ class GraticuleWebServer:
             def do_HEAD(self) -> None:  # noqa: N802
                 self.do_GET()
 
+            def _serve_icon_file(self, target: Path, content_type: str) -> None:
+                data = target.read_bytes()
+                etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
+                last_mod = email.utils.formatdate(target.stat().st_mtime, usegmt=True)
+                self._send_bytes(
+                    200,
+                    data,
+                    content_type,
+                    extra_headers=[("ETag", etag), ("Last-Modified", last_mod)],
+                    cache_control="public, max-age=86400",
+                )
+
             def _send_json(self, status: int, payload: Dict[str, Any]) -> None:
                 raw = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
                 self._send_bytes(status, raw, "application/json; charset=utf-8")
@@ -277,19 +291,21 @@ class GraticuleWebServer:
                     if path == "/favicon.ico":
                         ico_file = STATIC_DIR / "favicon.ico"
                         if ico_file.is_file():
-                            self._send_bytes(
-                                200,
-                                ico_file.read_bytes(),
-                                "image/x-icon",
-                                cache_control="public, max-age=86400",
-                            )
+                            self._serve_icon_file(ico_file, "image/x-icon")
                         else:
-                            self._send_bytes(
-                                200,
-                                (STATIC_DIR / "favicon-32.png").read_bytes(),
-                                "image/png",
-                                cache_control="public, max-age=86400",
-                            )
+                            self._serve_icon_file(STATIC_DIR / "favicon-32.png", "image/png")
+                        return
+
+                    if path in (
+                        "/apple-touch-icon.png",
+                        "/apple-touch-icon-precomposed.png",
+                        "/apple-touch-icon-180x180.png",
+                    ):
+                        touch_file = STATIC_DIR / "apple-touch-icon.png"
+                        if touch_file.is_file():
+                            self._serve_icon_file(touch_file, "image/png")
+                        else:
+                            self._send_error_json(404, "Not found.")
                         return
 
                     if path.startswith("/static/"):
@@ -302,17 +318,15 @@ class GraticuleWebServer:
                             self._send_error_json(404, "Not found.")
                             return
                         ctype, _ = mimetypes.guess_type(target.name)
-                        cache_hdr = (
-                            "public, max-age=86400"
-                            if name.startswith(("favicon", "apple-touch-icon"))
-                            else "no-store"
-                        )
-                        self._send_bytes(
-                            200,
-                            target.read_bytes(),
-                            ctype or "application/octet-stream",
-                            cache_control=cache_hdr,
-                        )
+                        if name.startswith(("favicon", "apple-touch-icon")):
+                            self._serve_icon_file(target, ctype or "image/png")
+                        else:
+                            self._send_bytes(
+                                200,
+                                target.read_bytes(),
+                                ctype or "application/octet-stream",
+                                cache_control="no-store",
+                            )
                         return
 
                     if path == "/api/bootstrap":
@@ -646,6 +660,14 @@ class GraticuleWebServer:
             return f"{base}?token={self.token}"
         return base
 
+    def browser_url(self, include_token: bool = True) -> str:
+        if self.host == "127.0.0.1":
+            base = f"http://localhost:{self.port}/"
+            if include_token and self.require_token and self.token:
+                return f"{base}?token={self.token}"
+            return base
+        return self.url(include_token=include_token)
+
     def serve_forever(self) -> None:
         self._serving = True
         try:
@@ -761,6 +783,7 @@ def run_serve_cli(argv: List[str]) -> int:
             pass
 
     url = server.url(include_token=True)
+    open_url = server.browser_url(include_token=True)
     user = getpass.getuser()
     hostname = socket.gethostname()
     if args.json_startup:
@@ -778,7 +801,7 @@ def run_serve_cli(argv: List[str]) -> int:
         if args.port > 0 and server.port != args.port:
             print(f"  Note           : port {args.port} was busy; using {server.port}")
         print(f"  Root directory : {server.root_lexical}")
-        print(f"  Open URL       : {url}")
+        print(f"  Open URL       : {open_url}")
         if args.login_host:
             print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host}")
         elif in_hpc or server.host not in ("127.0.0.1", "localhost", "::1"):
@@ -793,7 +816,7 @@ def run_serve_cli(argv: List[str]) -> int:
 
     if args.open_browser:
         try:
-            webbrowser.open(url)
+            webbrowser.open(open_url)
         except Exception:
             pass
 

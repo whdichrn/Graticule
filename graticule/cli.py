@@ -507,7 +507,7 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
             text=True,
         )
         base_url = f"http://127.0.0.1:{local_port}"
-        web_url = f"{base_url}/?token={token}" if token else f"{base_url}/"
+        web_url = f"http://localhost:{local_port}/?token={token}" if token else f"http://localhost:{local_port}/"
         _wait_for_bootstrap(base_url, token)
 
         initial_files: List[str] = []
@@ -597,6 +597,7 @@ def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str)
 
     base_url = f"http://{server.host}:{server.port}"
     url = server.url(include_token=True)
+    open_url = server.browser_url(include_token=True)
     user = getpass.getuser()
     hostname = socket.gethostname()
 
@@ -615,7 +616,7 @@ def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str)
         if preferred > 0 and server.port != preferred:
             print(f"  Note           : port {preferred} was busy; using {server.port}")
         print(f"  Root directory : {server.root_lexical}")
-        print(f"  Open URL       : {url}")
+        print(f"  Open URL       : {open_url}")
         if args.login_host:
             print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host}")
         elif in_hpc or server.host not in ("127.0.0.1", "localhost", "::1"):
@@ -639,7 +640,7 @@ def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str)
         open_in_gui(handoff)
     elif frontend == "web":
         try:
-            webbrowser.open(url)
+            webbrowser.open(open_url)
         except Exception:
             pass
 

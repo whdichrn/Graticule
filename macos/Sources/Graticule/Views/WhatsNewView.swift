@@ -116,19 +116,23 @@ struct WhatsNewView: View {
             initialTab: initialTab,
             onContinue: closeAction
         )
+        let newTitle = initialTab == .guide ? "Graticule Quick Guide" : "What's New in Graticule"
         if let existing = activeWindow {
+            existing.title = newTitle
             existing.contentViewController = NSHostingController(rootView: view)
             existing.makeKeyAndOrderFront(nil)
             return
         }
         let panel = NSWindow(contentViewController: NSHostingController(rootView: view))
-        panel.styleMask = [.titled, .closable, .fullSizeContentView]
-        panel.title = initialTab == .guide ? "Graticule Quick Guide" : "What's New in Graticule"
+        panel.styleMask = [.titled, .closable, .resizable, .fullSizeContentView]
+        panel.title = newTitle
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.tabbingMode = .disallowed
         panel.isReleasedWhenClosed = false
+        panel.contentMinSize = NSSize(width: 480, height: 420)
+        panel.setContentSize(NSSize(width: 560, height: 580))
         panel.center()
         activeWindow = panel
         panel.makeKeyAndOrderFront(nil)
@@ -212,7 +216,7 @@ struct WhatsNewView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 2)
             }
-            .frame(maxHeight: 380)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             HStack {
                 Spacer()
@@ -224,8 +228,7 @@ struct WhatsNewView: View {
             }
         }
         .padding(22)
-        .frame(width: 520)
-        .frame(minHeight: 360)
+        .frame(minWidth: 480, idealWidth: 560, maxWidth: .infinity, minHeight: 420, idealHeight: 580, maxHeight: .infinity)
     }
 
     @ViewBuilder

@@ -123,38 +123,46 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert b"whatsNewModal" in combined_js
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
 
-        # Favicon (HEAD/GET ICO, PNG 32/64, Apple touch icon, cacheable headers, no SVG link)
-        fav_head = _req(f"{base}/favicon.ico", method="HEAD")
-        assert fav_head.status == 200
-        assert fav_head.headers.get("Content-Type") == "image/x-icon"
-        assert "max-age=" in fav_head.headers.get("Cache-Control", "")
-        assert "no-store" not in fav_head.headers.get("Cache-Control", "")
-        assert fav_head.read() == b""
+        # Favicon (HEAD/GET ICO, root apple-touch-icon, PNG 32/64, cache headers, ETag, Last-Modified)
+        assert server.url(include_token=False).startswith("http://127.0.0.1:")
+        assert server.browser_url(include_token=False).startswith("http://localhost:")
+        assert server.browser_url(include_token=True).startswith("http://localhost:")
+        assert "token=" in server.browser_url(include_token=True)
 
-        fav_resp = _req(f"{base}/favicon.ico")
-        assert fav_resp.headers.get("Content-Type") == "image/x-icon"
-        assert "max-age=" in fav_resp.headers.get("Cache-Control", "")
-        assert fav_resp.read()[:4] == b"\x00\x00\x01\x00"
+        icon_checks = [
+            ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"),
+            ("/apple-touch-icon.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+            ("/apple-touch-icon-precomposed.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+            ("/static/favicon-32.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+            ("/static/favicon-64.png", "image/png", b"\x89PNG\r\n\x1a\n"),
+        ]
+        for icon_path, expected_ctype, expected_sig in icon_checks:
+            head_resp = _req(f"{base}{icon_path}", method="HEAD")
+            assert head_resp.status == 200, icon_path
+            assert head_resp.headers.get("Content-Type") == expected_ctype, icon_path
+            assert "max-age=" in head_resp.headers.get("Cache-Control", ""), icon_path
+            assert "no-store" not in head_resp.headers.get("Cache-Control", ""), icon_path
+            assert head_resp.headers.get("ETag"), icon_path
+            assert head_resp.headers.get("Last-Modified"), icon_path
+            assert head_resp.read() == b"", icon_path
 
-        fav32_resp = _req(f"{base}/static/favicon-32.png")
-        assert fav32_resp.headers.get("Content-Type") == "image/png"
-        assert "max-age=" in fav32_resp.headers.get("Cache-Control", "")
-        assert fav32_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
-
-        fav64_resp = _req(f"{base}/static/favicon-64.png")
-        assert fav64_resp.headers.get("Content-Type") == "image/png"
-        assert "max-age=" in fav64_resp.headers.get("Cache-Control", "")
-        assert fav64_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
-
-        touch_resp = _req(f"{base}/static/apple-touch-icon.png")
-        assert touch_resp.headers.get("Content-Type") == "image/png"
-        assert "max-age=" in touch_resp.headers.get("Cache-Control", "")
-        assert touch_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+            get_resp = _req(f"{base}{icon_path}")
+            assert get_resp.status == 200, icon_path
+            assert get_resp.headers.get("Content-Type") == expected_ctype, icon_path
+            assert "max-age=" in get_resp.headers.get("Cache-Control", ""), icon_path
+            assert get_resp.headers.get("ETag"), icon_path
+            assert get_resp.headers.get("Last-Modified"), icon_path
+            body = get_resp.read()
+            assert body.startswith(expected_sig), icon_path
 
         login_html = _req(f"{base}/").read().decode("utf-8")
         index_html = _req(f"{base}/", headers=tok_hdr).read().decode("utf-8")
         assert "favicon.svg" not in login_html
         assert "favicon.svg" not in index_html
+        assert 'href="/favicon.ico?v=' in login_html
+        assert 'href="/favicon.ico?v=' in index_html
+        assert 'href="/apple-touch-icon.png?v=' in login_html
+        assert 'href="/apple-touch-icon.png?v=' in index_html
         assert "favicon-64.png?v=" in login_html
         assert "favicon-64.png?v=" in index_html
 
