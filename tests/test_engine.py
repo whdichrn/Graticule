@@ -344,7 +344,7 @@ def test_npz_multishape_cartesian_and_geographic_render(engine, tmp_path):
     geo_meta = Reader.open(str(geo_npz))
     assert geo_meta.variables['sst'].is_2d_plotable
     assert geo_meta.variables['sst'].is_geographic
-    assert 'lon' not in geo_meta.variables and 'lat' not in geo_meta.variables
+    assert not geo_meta.variables['lon'].is_2d_plotable and not geo_meta.variables['lat'].is_2d_plotable
     geo_spec = Reader.build_gmt_grid_spec(str(geo_npz), geo_meta.variables['sst'], {})
     geo_out = tmp_path / 'geo_sst.png'
     engine.render(

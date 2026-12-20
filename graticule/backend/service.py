@@ -21,6 +21,7 @@ import numpy as np
 from .gmt_engine import GMTEngine, PlotConfig
 from .nc_reader import DatasetMeta, NetCDFMetadataReader
 from .sampling import ValueSampler
+from .slurm_executor import SlurmExecutor
 
 
 SERVER_VERSION = "0.8.3"
@@ -171,6 +172,8 @@ class GraticuleService:
     def __init__(self):
         self._state_lock = threading.RLock()
         self._engine: Optional[GMTEngine] = None
+        self._explicit_gmt_bin: Optional[str] = None
+        self._slurm_enabled: bool = True
         self._hover_cache = None
         self._sampler = ValueSampler()
         _cleanup_stale_temp_dirs()
@@ -186,8 +189,110 @@ class GraticuleService:
     def _get_engine(self) -> GMTEngine:
         with self._state_lock:
             if self._engine is None:
-                self._engine = GMTEngine()
+                self._engine = GMTEngine(
+                    gmt_bin=self._explicit_gmt_bin,
+                    enable_slurm=self._slurm_enabled,
+                )
             return self._engine
+
+    def get_environment_status(self) -> Dict[str, Any]:
+        """Return resilient environment diagnostics even when GMT is missing or broken."""
+        try:
+            engine = self._get_engine()
+            gmt_ver = engine.get_version()
+            gs_bin = shutil.which("gs", path=engine.child_path()) or ""
+            slurm = engine._slurm
+            return {
+                "version": SERVER_VERSION,
+                "python": sys.executable,
+                "gmt_available": True,
+                "gmt_version": gmt_ver,
+                "gmt_bin": engine.gmt_bin,
+                "gmt_error": "",
+                "gs_available": bool(gs_bin),
+                "gs_bin": gs_bin,
+                "slurm_enabled": bool(slurm.enabled),
+                "slurm_available": bool(slurm.available),
+                "slurm_partition": slurm.partition or "",
+                "slurm_threshold_gb": float(slurm.threshold_gb),
+            }
+        except Exception as exc:  # noqa: BLE001
+            gs_bin = shutil.which("gs") or ""
+            slurm = SlurmExecutor(enabled=self._slurm_enabled)
+            return {
+                "version": SERVER_VERSION,
+                "python": sys.executable,
+                "gmt_available": False,
+                "gmt_version": "",
+                "gmt_bin": self._explicit_gmt_bin or os.environ.get("GMT_BIN", ""),
+                "gmt_error": str(exc),
+                "gs_available": bool(gs_bin),
+                "gs_bin": gs_bin,
+                "slurm_enabled": bool(slurm.enabled),
+                "slurm_available": bool(slurm.available),
+                "slurm_partition": slurm.partition or "",
+                "slurm_threshold_gb": float(slurm.threshold_gb),
+            }
+
+    def update_environment(self, params: Dict[str, Any]) -> Dict[str, Any]:
+        """Update GMT binary path and Slurm runtime settings, recreating GMTEngine lazily."""
+        new_gmt: Optional[str] = self._explicit_gmt_bin
+        gmt_changed = False
+        if "gmt_bin" in params:
+            raw_gmt = str(params.get("gmt_bin") or "").strip()
+            if raw_gmt:
+                expanded = os.path.abspath(os.path.expanduser(raw_gmt))
+                if not (os.path.isfile(expanded) and os.access(expanded, os.X_OK)):
+                    raise ValueError(f"GMT executable not found or not executable: {expanded}")
+                new_gmt = expanded
+            else:
+                new_gmt = None
+            gmt_changed = True
+
+        new_slurm_enabled = self._slurm_enabled
+        if "slurm_enabled" in params and params.get("slurm_enabled") is not None:
+            new_slurm_enabled = bool(params.get("slurm_enabled"))
+
+        new_partition: Optional[str] = None
+        part_changed = False
+        if "slurm_partition" in params:
+            new_partition = str(params.get("slurm_partition") or "").strip()
+            part_changed = True
+
+        new_thresh: Optional[float] = None
+        thresh_changed = False
+        if "slurm_threshold_gb" in params and params.get("slurm_threshold_gb") is not None:
+            raw_t = str(params.get("slurm_threshold_gb")).strip()
+            if raw_t != "":
+                val = float(raw_t)
+                if val < 0:
+                    raise ValueError("Slurm threshold must be >= 0 GiB.")
+                new_thresh = val
+                thresh_changed = True
+
+        with self._state_lock:
+            if gmt_changed:
+                self._explicit_gmt_bin = new_gmt
+                if new_gmt:
+                    os.environ["GMT_BIN"] = new_gmt
+                else:
+                    os.environ.pop("GMT_BIN", None)
+            self._slurm_enabled = new_slurm_enabled
+            if part_changed:
+                if new_partition:
+                    os.environ["GRATICULE_SLURM_PARTITION"] = new_partition
+                else:
+                    os.environ.pop("GRATICULE_SLURM_PARTITION", None)
+            if thresh_changed and new_thresh is not None:
+                os.environ["GRATICULE_SLURM_THRESHOLD_GB"] = str(new_thresh)
+            if self._engine is not None:
+                old_engine = self._engine
+                self._engine = None
+                try:
+                    old_engine.close()
+                except Exception:
+                    pass
+        return self.get_environment_status()
 
     def _get_dataset_meta(self, path: str) -> DatasetMeta:
         if not os.path.exists(path):
@@ -552,6 +657,8 @@ class GraticuleService:
             "run_script": self._handle_run_script,
             "cn_border_status": self._handle_cn_border_status,
             "install_cn_border": self._handle_install_cn_border,
+            "get_environment": lambda _p: self.get_environment_status(),
+            "update_environment": self.update_environment,
         }
         handler = handlers.get(method)
         if handler is None:

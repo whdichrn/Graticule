@@ -44,3 +44,17 @@ def test_unsupported_geometry_is_explained(tmp_path,kind):
     ds.to_netcdf(path); v=Reader.open(str(path)).variables['z']
     assert not v.is_2d_plotable
     if kind!='nonnumeric': assert v.unsupported_reason
+
+
+def test_1d_coordinates_included_in_variables_and_cdl(grids):
+    from graticule.backend.nc_reader import format_cdl
+    meta = Reader.open(str(grids[0]))
+    assert 'lon' in meta.variables and 'lat' in meta.variables
+    for name in ('lon', 'lat'):
+        v = meta.variables[name]
+        assert not v.is_2d_plotable
+        assert not v.is_track
+        assert v.unsupported_reason == ''
+    cdl = format_cdl(meta)
+    assert 'lon(lon)' in cdl
+    assert 'lat(lat)' in cdl

@@ -282,27 +282,24 @@ class GraticuleWebServer:
                     if path == "/api/bootstrap":
                         if not self._require_auth_api(query):
                             return
-                        ping = owner.service.dispatch("ping", {})
+                        env_status = owner.service.get_environment_status()
                         cpts = owner.service.dispatch("get_cpt_options", {})["cpts"]
-                        slurm = owner.service._get_engine()._slurm
                         self._send_json(200, {
                             "ok": True,
                             "result": {
-                                "version": ping["version"],
-                                "gmt_version": ping["gmt_version"],
-                                "gmt_bin": ping["gmt_bin"],
-                                "gs_available": bool(ping["gs_bin"]),
-                                "gs_bin": ping["gs_bin"],
-                                "python": ping["python"],
+                                **env_status,
                                 "root_dir": owner.root_lexical,
                                 "initial_files": list(owner.initial_files),
                                 "cpts": cpts,
                                 "palette_stops": PALETTE_STOPS,
-                                "slurm_available": slurm.available,
-                                "slurm_partition": slurm.partition,
-                                "slurm_threshold_gb": slurm.threshold_gb,
                             },
                         })
+                        return
+
+                    if path == "/api/environment":
+                        if not self._require_auth_api(query):
+                            return
+                        self._send_json(200, {"ok": True, "result": owner.service.get_environment_status()})
                         return
 
                     if path == "/api/files":
@@ -503,6 +500,11 @@ class GraticuleWebServer:
                         self._send_json(200, {"ok": True, "result": result})
                         return
 
+                    if path == "/api/environment":
+                        result = owner.service.update_environment(body)
+                        self._send_json(200, {"ok": True, "result": result})
+                        return
+
                     if path == "/api/shutdown":
                         owner.service.terminate_active_jobs()
                         self._send_json(200, {"ok": True, "result": {"shutting_down": True}})
@@ -666,6 +668,7 @@ def build_serve_parser() -> argparse.ArgumentParser:
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
     parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints (for HPC compute nodes)")
     parser.add_argument("--json-startup", action="store_true", help="Print a machine-readable GRATICULE_READY JSON line on startup")
+    parser.add_argument("--gmt", default=None, help="Explicit GMT executable path")
     parser.add_argument("--slurm-partition", default=None, help="Slurm partition for large-dataset compute offloading")
     parser.add_argument("--slurm-threshold-gb", type=float, default=None, help="File-size threshold in GiB for Slurm offloading (default: 1.0, 0 disables)")
     return parser
@@ -673,6 +676,8 @@ def build_serve_parser() -> argparse.ArgumentParser:
 
 def run_serve_cli(argv: List[str]) -> int:
     args = build_serve_parser().parse_args(argv)
+    if args.gmt:
+        os.environ["GMT_BIN"] = str(args.gmt)
     if args.slurm_partition is not None:
         os.environ["GRATICULE_SLURM_PARTITION"] = str(args.slurm_partition)
     if args.slurm_threshold_gb is not None:

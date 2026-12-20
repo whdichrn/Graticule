@@ -155,15 +155,38 @@ class NetCDFMetadataReader:
 
         tracks = cls._track_axes(ds)
 
-        # Process all data variables and coordinates that have 2D+ dimensions
+        # Process all data variables and coordinates (including 1D coords for CDL & Coordinates & Other)
+        seen_var_names = set(ds.data_vars.keys())
         all_candidate_vars = list(ds.data_vars.items()) + [
-            (k, v) for k, v in ds.coords.items() if v.ndim >= 2
+            (k, v) for k, v in ds.coords.items() if k not in seen_var_names
         ]
 
         for var_name, da in all_candidate_vars:
             shape = tuple(da.shape)
             dims = [str(d) for d in da.dims]
             attrs = dict(da.attrs)
+            is_coord_var = var_name in ds.coords and var_name not in seen_var_names
+
+            if is_coord_var and len(shape) < 2:
+                name = prefix + str(var_name)
+                meta.variables[name] = VarMeta(
+                    name=name,
+                    dimensions=[prefix + d for d in dims],
+                    shape=shape,
+                    dtype=str(da.dtype),
+                    attrs=attrs,
+                    is_2d_plotable=False,
+                    is_track=False,
+                    x_dim=None,
+                    y_dim=None,
+                    slice_dims=[],
+                    is_geographic=False,
+                    unsupported_reason="",
+                    x_range=None,
+                    y_range=None,
+                    v_range=None,
+                )
+                continue
 
             # Check if it's 2D or higher dimension (eligible for 2D map plot)
             is_2d_plotable = len(shape) >= 2 and np.issubdtype(da.dtype, np.number)
@@ -209,7 +232,7 @@ class NetCDFMetadataReader:
             is_geographic = bool((x_dim and x_dim.lower() in {"lon", "longitude", "glon"}) or
                                  ("degree" in x_units and "degree" in y_units))
             is_track = False
-            if da.ndim == 1 and da.dtype.kind in "iuf":
+            if not is_coord_var and da.ndim == 1 and da.dtype.kind in "iuf":
                 track = tracks.get(dims[0])
                 if track and var_name not in track[:2]:
                     x_dim, y_dim, x_range, y_range = track

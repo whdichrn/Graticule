@@ -172,6 +172,51 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert "slurm_partition" in boot["result"]
         assert "slurm_threshold_gb" in boot["result"]
 
+        # /api/environment GET & POST (invalid gmt_bin rejected, Slurm settings update cleanly)
+        env_get = json.loads(_req(f"{base}/api/environment", headers=tok_hdr).read().decode("utf-8"))
+        assert env_get["ok"] is True
+        assert env_get["result"]["gmt_available"] is True
+        assert env_get["result"]["python"]
+        try:
+            _req(
+                f"{base}/api/environment",
+                method="POST",
+                data={"gmt_bin": "/nonexistent/graticule_missing_gmt"},
+                headers=tok_hdr,
+            )
+            raise AssertionError("Expected 400 for invalid gmt_bin")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 400
+
+        env_upd = json.loads(
+            _req(
+                f"{base}/api/environment",
+                method="POST",
+                data={"slurm_enabled": False, "slurm_partition": "custom_part", "slurm_threshold_gb": 2.5},
+                headers=tok_hdr,
+            ).read().decode("utf-8")
+        )
+        assert env_upd["ok"] is True
+        assert env_upd["result"]["slurm_enabled"] is False
+        assert env_upd["result"]["slurm_partition"] == "custom_part"
+        assert env_upd["result"]["slurm_threshold_gb"] == 2.5
+        # Reset back to defaults
+        _req(
+            f"{base}/api/environment",
+            method="POST",
+            data={"slurm_enabled": True, "slurm_partition": "", "slurm_threshold_gb": 1.0},
+            headers=tok_hdr,
+        )
+
+        # Bootstrap succeeds even when GMT is unavailable
+        from unittest import mock
+        with mock.patch("graticule.backend.gmt_engine.GMTEngine._find_gmt", return_value=None):
+            server.service._engine = None
+            boot_no_gmt = json.loads(_req(f"{base}/api/bootstrap", headers=tok_hdr).read().decode("utf-8"))
+            assert boot_no_gmt["ok"] is True
+            assert boot_no_gmt["result"]["gmt_available"] is False
+            assert boot_no_gmt["result"]["gmt_error"]
+
         # parse_script endpoint
         parsed_res = json.loads(
             _req(

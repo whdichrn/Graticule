@@ -336,7 +336,7 @@ def _sync_backend_over_ssh(host: str) -> None:
         raise RuntimeError(f"Failed to sync backend to {host}: {err.strip()}")
 
 
-def _detect_remote_python(host: str) -> str:
+def _detect_remote_python(host: str, remote_init: str = "") -> str:
     probe = r"""
 best_any=""
 seen=""
@@ -372,8 +372,10 @@ done
 [ -n "$best_any" ] && echo "$best_any" && exit 0
 exit 42
 """
+    init_cmd = (remote_init or "").strip()
+    remote_shell = f"bash -lc {_shell_quote(init_cmd + ' && sh -s')}" if init_cmd else "sh -s"
     res = subprocess.run(
-        ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, "sh -s"],
+        ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=12", host, remote_shell],
         input=probe,
         capture_output=True,
         text=True,
@@ -382,7 +384,11 @@ exit 42
     if res.returncode == 0 and res.stdout.strip():
         return res.stdout.strip().splitlines()[-1].strip()
     if res.returncode == 42:
-        raise RuntimeError(f"No remote Python with numpy/xarray/netCDF4 found on {host}. Pass --python PATH.")
+        raise RuntimeError(
+            f"No remote Python with numpy/xarray/netCDF4 found on {host}. "
+            'Pass --python /path/to/python or --remote-init "module load ..." '
+            "(or install numpy, xarray, netCDF4, and gmt in a conda/micromamba environment)."
+        )
     raise RuntimeError(f"SSH Python probe failed on {host}: {res.stderr.strip()}")
 
 
@@ -416,12 +422,13 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
         print(f"Remote backend on {host} is up to date (skipping sync).", flush=True)
 
     did_probe_py = False
+    remote_init = (getattr(args, "remote_init", None) or "").strip()
     if args.python:
         remote_py = args.python
     elif manifest.get("python") and _check_remote_python(host, str(manifest["python"])):
         remote_py = str(manifest["python"])
     else:
-        remote_py = _detect_remote_python(host)
+        remote_py = _detect_remote_python(host, remote_init=remote_init)
         did_probe_py = True
 
     if did_sync or did_probe_py or manifest.get("python") != remote_py or manifest.get("sha256") != local_hash:
@@ -429,16 +436,21 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
 
     remote_bin = posixpath.dirname(remote_py)
     root_expr = _remote_path_expr(spec.remote_path or "~")
-    slurm_flags = ""
+    extra_flags = ""
+    env_extras = ""
+    if getattr(args, "gmt", None):
+        extra_flags += f" --gmt {_shell_quote(args.gmt)}"
+        env_extras += f" GMT_BIN={_shell_quote(args.gmt)}"
     if args.slurm_partition is not None:
-        slurm_flags += f" --slurm-partition {_shell_quote(args.slurm_partition)}"
+        extra_flags += f" --slurm-partition {_shell_quote(args.slurm_partition)}"
     if args.slurm_threshold_gb is not None:
-        slurm_flags += f" --slurm-threshold-gb {float(args.slurm_threshold_gb)}"
-    inner_cmd = (
-        f'env PATH={_shell_quote(remote_bin)}:"$PATH" PYTHONPATH="$HOME/.cache/graticule-remote" '
+        extra_flags += f" --slurm-threshold-gb {float(args.slurm_threshold_gb)}"
+    launch_cmd = (
+        f'env PATH={_shell_quote(remote_bin)}:"$PATH" PYTHONPATH="$HOME/.cache/graticule-remote"{env_extras} '
         f"{_shell_quote(remote_py)} -B -m graticule --serve --host 127.0.0.1 --port 0 "
-        f"--idle-timeout {int(args.idle_timeout or 3600)} --json-startup --root {root_expr}{slurm_flags}"
+        f"--idle-timeout {int(args.idle_timeout or 3600)} --json-startup --root {root_expr}{extra_flags}"
     )
+    inner_cmd = f"{remote_init} && {launch_cmd}" if remote_init else launch_cmd
     remote_cmd = f"bash -lc {_shell_quote(inner_cmd)}"
 
     srv = subprocess.Popen(
@@ -548,6 +560,8 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
 
 
 def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str) -> int:
+    if getattr(args, "gmt", None):
+        os.environ["GMT_BIN"] = str(args.gmt)
     if args.slurm_partition is not None:
         os.environ["GRATICULE_SLURM_PARTITION"] = str(args.slurm_partition)
     if args.slurm_threshold_gb is not None:
@@ -662,6 +676,8 @@ Examples:
     parser.add_argument("--port", type=int, default=None, help="Bind port (default: 8765 for --serve/--web, ephemeral for --gui)")
     parser.add_argument("--root", default=None, help="Root directory allowed for file browsing")
     parser.add_argument("--python", default=None, help="Explicit remote Python interpreter for SSH targets")
+    parser.add_argument("--gmt", default=None, help="Explicit GMT executable path for local or remote server")
+    parser.add_argument("--remote-init", default=None, help="Shell init command run before remote launch (e.g. 'module load gmt')")
     parser.add_argument("--no-token", action="store_true", help="Disable session token (loopback only)")
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
     parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints")
