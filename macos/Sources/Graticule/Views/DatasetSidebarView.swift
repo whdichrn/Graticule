@@ -6,58 +6,91 @@ struct DatasetSidebarView: View {
     @ObservedObject var session: PlotSession
 
     @State private var searchText = ""
+    @State private var isFilesExpanded = true
+    @State private var isDatasetsExpanded = true
+    @State private var showVarFilter = false
 
     var body: some View {
         VStack(spacing: 0) {
             if workspace.browseRootDir != nil {
-                SidebarFileBrowserView(workspace: workspace, session: session)
+                SidebarFileBrowserView(
+                    workspace: workspace,
+                    session: session,
+                    isExpanded: $isFilesExpanded,
+                    fillsAvailableHeight: !isDatasetsExpanded
+                )
                 Divider()
             }
 
-            if !workspace.datasets.isEmpty {
-                HStack(spacing: 6) {
-                    Image(systemName: "magnifyingglass")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
-                    TextField("Filter variables…", text: $searchText)
-                        .textFieldStyle(.plain)
-                        .font(.subheadline)
-                    if !searchText.isEmpty {
-                        Button {
-                            searchText = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
+            SidebarSectionHeader(
+                title: "Datasets",
+                count: workspace.datasets.isEmpty ? nil : workspace.datasets.count,
+                isExpanded: $isDatasetsExpanded
+            ) {
+                if !workspace.datasets.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.12)) {
+                            showVarFilter.toggle()
+                            if !showVarFilter { searchText = "" }
                         }
-                        .buttonStyle(.plain)
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                            .font(.caption2)
+                            .foregroundStyle(showVarFilter || !searchText.isEmpty ? Color.accentColor : .secondary)
                     }
+                    .buttonStyle(.plain)
+                    .help("Filter variables")
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 7))
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-                .padding(.bottom, 6)
             }
 
-            if workspace.datasets.isEmpty {
-                AdaptiveEmptyState(
-                    "No Datasets",
-                    systemImage: "doc.badge.plus",
-                    description: "Open or drop .nc / .grd / .npz files to explore."
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if isDatasetsExpanded {
+                if !workspace.datasets.isEmpty && (showVarFilter || !searchText.isEmpty) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                            .font(.caption2)
+                        TextField("Filter variables…", text: $searchText)
+                            .textFieldStyle(.plain)
+                            .font(.caption)
+                        if !searchText.isEmpty {
+                            Button {
+                                searchText = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .foregroundStyle(.secondary)
+                                    .font(.caption2)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 4)
+                }
+
+                if workspace.datasets.isEmpty {
+                    AdaptiveEmptyState(
+                        "No Datasets",
+                        systemImage: "doc.badge.plus",
+                        description: "Open or drop .nc / .grd / .npz files to explore."
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    NativeDatasetOutlineView(
+                        workspace: workspace,
+                        session: session,
+                        datasets: workspace.datasets,
+                        searchText: searchText,
+                        inspectedTarget: session.inspectedTarget,
+                        plottedDatasetPath: session.datasetPath,
+                        plottedVariableName: session.variableName
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
             } else {
-                NativeDatasetOutlineView(
-                    workspace: workspace,
-                    session: session,
-                    datasets: workspace.datasets,
-                    searchText: searchText,
-                    inspectedTarget: session.inspectedTarget,
-                    plottedDatasetPath: session.datasetPath,
-                    plottedVariableName: session.variableName
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Spacer(minLength: 0)
             }
 
             Divider()
@@ -66,7 +99,7 @@ struct DatasetSidebarView: View {
                 Button {
                     workspace.openFileDialog(in: session.id)
                 } label: {
-                    Label(workspace.remoteConnection == nil ? "Open Dataset…" : "Remote Files…", systemImage: workspace.remoteConnection == nil ? "plus" : "externaldrive.connected.to.line.below")
+                    Label("Open…", systemImage: "plus")
                 }
                 .buttonStyle(.borderless)
                 .font(.subheadline)
@@ -80,7 +113,7 @@ struct DatasetSidebarView: View {
                             Circle()
                                 .fill(Color.green)
                                 .frame(width: 6, height: 6)
-                            Text(remote.sshHost ?? remote.label)
+                            Text(remote.shortHost)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
@@ -194,7 +227,7 @@ private final class SidebarOutlineCellView: NSTableCellView {
         titleField.translatesAutoresizingMaskIntoConstraints = false
         titleField.lineBreakMode = .byTruncatingMiddle
         titleField.maximumNumberOfLines = 1
-        titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
         titleField.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         plottedDotView.translatesAutoresizingMaskIntoConstraints = false
@@ -203,12 +236,12 @@ private final class SidebarOutlineCellView: NSTableCellView {
         plottedDotView.isHidden = true
 
         detailField.translatesAutoresizingMaskIntoConstraints = false
-        detailField.lineBreakMode = .byTruncatingMiddle
+        detailField.lineBreakMode = .byTruncatingTail
         detailField.maximumNumberOfLines = 1
         detailField.alignment = .right
-        detailField.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        detailField.setContentCompressionResistancePriority(.required, for: .horizontal)
-        detailField.setContentHuggingPriority(.required, for: .horizontal)
+        detailField.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        detailField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        detailField.setContentHuggingPriority(.defaultHigh, for: .horizontal)
 
         addSubview(iconImageView)
         addSubview(titleField)

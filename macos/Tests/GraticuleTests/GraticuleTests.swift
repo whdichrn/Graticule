@@ -962,7 +962,8 @@ final class GraticuleTests: XCTestCase {
           "label": "cluster:/data",
           "root_dir": "/data",
           "initial_files": ["/data/grid.nc"],
-          "is_remote": true
+          "is_remote": true,
+          "ssh_host": "cluster"
         }
         """
         try Data(json.utf8).write(to: fileURL)
@@ -977,6 +978,7 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(payload.token, "abc123")
         XCTAssertEqual(payload.initialFiles, ["/data/grid.nc"])
         XCTAssertTrue(payload.isRemote)
+        XCTAssertEqual(payload.sshHost, "cluster")
         XCTAssertFalse(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
@@ -1046,8 +1048,23 @@ final class GraticuleTests: XCTestCase {
         let rws = WorkspaceManager(isPrimaryLocal: false, ownsRPC: false)
         _ = try AppWorkspaceRegistry.configureWorkspaceForHandoff(remotePayload, workspace: rws)
         XCTAssertNotNil(rws.remoteConnection)
+        XCTAssertEqual(rws.remoteConnection?.shortHost, "cluster")
+        XCTAssertEqual(rws.remoteConnection?.shortRootName, "data")
         XCTAssertNil(rws.localRootDir)
         XCTAssertEqual(rws.browseRootDir, "/data")
+
+        let cfgWithExplicitHost = RemoteConnectionConfig(
+            baseURL: URL(string: "http://127.0.0.1:9125")!,
+            token: nil,
+            label: "user@hpc:/long/nested/models",
+            rootDir: "/long/nested/models",
+            webURL: URL(string: "http://127.0.0.1:9125")!,
+            isSSHManaged: true,
+            sshHost: "hpc",
+            remotePID: 42
+        )
+        XCTAssertEqual(cfgWithExplicitHost.shortHost, "hpc")
+        XCTAssertEqual(cfgWithExplicitHost.shortRootName, "models")
     }
 
     @MainActor

@@ -173,9 +173,10 @@ def write_gui_handoff(
     root_dir: str,
     initial_files: List[str],
     is_remote: bool,
+    ssh_host: Optional[str] = None,
 ) -> str:
     """Write a 0600 temporary JSON handoff payload for Graticule.app."""
-    payload = {
+    payload: dict = {
         "base_url": base_url,
         "token": token,
         "label": label,
@@ -183,6 +184,8 @@ def write_gui_handoff(
         "initial_files": initial_files,
         "is_remote": is_remote,
     }
+    if ssh_host:
+        payload["ssh_host"] = ssh_host
     handoff_path = os.path.join(tempfile.gettempdir(), f"graticule_handoff_{uuid.uuid4().hex}.json")
     fd = os.open(handoff_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
@@ -410,6 +413,7 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
                 root_dir=remote_root,
                 initial_files=initial_files,
                 is_remote=True,
+                ssh_host=host,
             )
             open_in_gui(handoff)
         elif frontend == "web":

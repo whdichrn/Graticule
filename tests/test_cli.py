@@ -71,6 +71,7 @@ def test_write_gui_handoff_permissions_and_schema(tmp_path):
         root_dir="/data",
         initial_files=["/data/a.nc"],
         is_remote=True,
+        ssh_host="cluster",
     )
     try:
         mode = stat.S_IMODE(os.stat(path).st_mode)
@@ -84,6 +85,7 @@ def test_write_gui_handoff_permissions_and_schema(tmp_path):
             "root_dir": "/data",
             "initial_files": ["/data/a.nc"],
             "is_remote": True,
+            "ssh_host": "cluster",
         }
     finally:
         if os.path.exists(path):

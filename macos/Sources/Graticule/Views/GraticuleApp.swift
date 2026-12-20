@@ -137,6 +137,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    @objc func newWindowForTab(_ sender: Any?) {
+        guard WorkspaceDestination.preferred == .tab else { return }
+        let keyWindow = NSApp.keyWindow
+        let active = AppWorkspaceRegistry.shared.activeWorkspace(for: keyWindow)
+        active.openWorkspace(.tab, from: keyWindow)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         if let toolbarMenuMonitor { NSEvent.removeMonitor(toolbarMenuMonitor) }
         AppWorkspaceRegistry.shared.terminateAllImmediately()

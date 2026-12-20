@@ -54,15 +54,56 @@ struct FileBrowserBreadcrumbs: View {
     }
 }
 
+struct SidebarSectionHeader<Actions: View>: View {
+    let title: String
+    var count: Int?
+    @Binding var isExpanded: Bool
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 10)
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let count, count > 0 {
+                        Text("\(count)")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            HStack(spacing: 6) {
+                actions()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+    }
+}
+
 struct SidebarFileBrowserView: View {
     @ObservedObject var workspace: WorkspaceManager
     @ObservedObject var session: PlotSession
+    @Binding var isExpanded: Bool
+    let fillsAvailableHeight: Bool
 
     private static let heightKey = "Graticule.sidebarBrowserHeight"
     private static let minHeight: CGFloat = 90
-    private static let maxHeight: CGFloat = 420
+    private static let maxHeight: CGFloat = 460
 
-    @State private var isExpanded = true
     @State private var drawerHeight: CGFloat = {
         let saved = UserDefaults.standard.double(forKey: heightKey)
         if saved >= Double(minHeight) && saved <= Double(maxHeight) {
@@ -76,12 +117,9 @@ struct SidebarFileBrowserView: View {
     @State private var parentDir: String?
     @State private var entries: [RemoteFileEntry] = []
     @State private var filterText: String = ""
+    @State private var showFilter = false
     @State private var isLoading = false
     @State private var errorMessage: String?
-
-    private var title: String {
-        workspace.remoteConnection == nil ? "Folder" : "Remote Files"
-    }
 
     private var filteredEntries: [RemoteFileEntry] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -95,22 +133,19 @@ struct SidebarFileBrowserView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            SidebarSectionHeader(title: "Files", isExpanded: $isExpanded) {
                 Button {
-                    isExpanded.toggle()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text(title)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        showFilter.toggle()
+                        if !showFilter { filterText = "" }
                     }
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption2)
+                        .foregroundStyle(showFilter || !filterText.isEmpty ? Color.accentColor : .secondary)
                 }
                 .buttonStyle(.plain)
-
-                Spacer()
+                .help("Filter files")
 
                 Button {
                     Task { await load(dir: currentDir.isEmpty ? workspace.resolvedInitialBrowseDir() : currentDir) }
@@ -122,19 +157,10 @@ struct SidebarFileBrowserView: View {
                 .buttonStyle(.plain)
                 .disabled(isLoading)
                 .help("Refresh directory")
-
-                Button(isExpanded ? "Hide" : "Show") {
-                    isExpanded.toggle()
-                }
-                .buttonStyle(.plain)
-                .font(.caption2)
-                .foregroundStyle(Color.accentColor)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
 
             if isExpanded {
-                VStack(spacing: 5) {
+                VStack(spacing: 4) {
                     HStack(spacing: 6) {
                         Button {
                             if let parentDir {
@@ -157,62 +183,70 @@ struct SidebarFileBrowserView: View {
                             Spacer()
                         }
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 2)
 
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .foregroundStyle(.secondary)
-                            .font(.caption2)
-                        TextField("Filter files…", text: $filterText)
-                            .textFieldStyle(.plain)
-                            .font(.caption)
-                        if !filterText.isEmpty {
-                            Button {
-                                filterText = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundStyle(.secondary)
-                                    .font(.caption2)
+                    if showFilter || !filterText.isEmpty {
+                        HStack(spacing: 5) {
+                            Image(systemName: "magnifyingglass")
+                                .foregroundStyle(.secondary)
+                                .font(.caption2)
+                            TextField("Filter files…", text: $filterText)
+                                .textFieldStyle(.plain)
+                                .font(.caption)
+                            if !filterText.isEmpty {
+                                Button {
+                                    filterText = ""
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundStyle(.secondary)
+                                        .font(.caption2)
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+                        .padding(.horizontal, 10)
+                        .padding(.bottom, 2)
                     }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
 
                     contentList
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(nsColor: .textBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.primary.opacity(0.08), lineWidth: 1))
                 }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 4)
-                .frame(height: drawerHeight)
+                .frame(
+                    height: fillsAvailableHeight ? nil : drawerHeight,
+                    alignment: .top
+                )
+                .frame(maxHeight: fillsAvailableHeight ? .infinity : drawerHeight)
 
-                Rectangle()
-                    .fill(Color.clear)
-                    .frame(height: 5)
-                    .contentShape(Rectangle())
-                    .onHover { hovering in
-                        if hovering {
-                            NSCursor.resizeUpDown.push()
-                        } else {
-                            NSCursor.pop()
+                if !fillsAvailableHeight {
+                    Rectangle()
+                        .fill(Color.clear)
+                        .frame(height: 5)
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                NSCursor.resizeUpDown.push()
+                            } else {
+                                NSCursor.pop()
+                            }
                         }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 1)
-                            .onChanged { value in
-                                let base = dragStartHeight ?? drawerHeight
-                                dragStartHeight = base
-                                let next = min(Self.maxHeight, max(Self.minHeight, base + value.translation.height))
-                                drawerHeight = next
-                            }
-                            .onEnded { _ in
-                                dragStartHeight = nil
-                                UserDefaults.standard.set(Double(drawerHeight), forKey: Self.heightKey)
-                            }
-                    )
+                        .gesture(
+                            DragGesture(minimumDistance: 1)
+                                .onChanged { value in
+                                    let base = dragStartHeight ?? drawerHeight
+                                    dragStartHeight = base
+                                    let next = min(Self.maxHeight, max(Self.minHeight, base + value.translation.height))
+                                    drawerHeight = next
+                                }
+                                .onEnded { _ in
+                                    dragStartHeight = nil
+                                    UserDefaults.standard.set(Double(drawerHeight), forKey: Self.heightKey)
+                                }
+                        )
+                }
             }
         }
         .task(id: workspace.browseRootDir) {
@@ -242,7 +276,7 @@ struct SidebarFileBrowserView: View {
                 }
                 .controlSize(.mini)
             }
-            .padding(6)
+            .padding(8)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if filteredEntries.isEmpty {
             Text(entries.isEmpty ? "No supported files" : "No matches")
@@ -265,19 +299,21 @@ struct SidebarFileBrowserView: View {
                                 Image(systemName: entry.isDir ? "folder.fill" : (isLoaded ? "checkmark.circle.fill" : "doc.text"))
                                     .font(.caption2)
                                     .foregroundStyle(entry.isDir ? Color.accentColor : (isLoaded ? .green : .secondary))
-                                    .frame(width: 12)
+                                    .frame(width: 13)
                                 Text(entry.name)
-                                    .font(.caption)
+                                    .font(.subheadline)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Spacer(minLength: 4)
+                                    .layoutPriority(1)
+                                Spacer(minLength: 6)
                                 if !entry.isDir {
                                     Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
-                                        .font(.system(size: 10).monospacedDigit())
+                                        .font(.system(size: 10.5).monospacedDigit())
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                             }
-                            .padding(.horizontal, 7)
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 4)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(idx % 2 == 1 ? Color.primary.opacity(0.03) : Color.clear)
@@ -286,6 +322,7 @@ struct SidebarFileBrowserView: View {
                         .buttonStyle(.plain)
                     }
                 }
+                .padding(.vertical, 2)
             }
         }
     }

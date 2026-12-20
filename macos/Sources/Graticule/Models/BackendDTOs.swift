@@ -738,6 +738,26 @@ struct RemoteConnectionConfig: Codable, Sendable, Equatable {
     let sshHost: String?
     let remotePID: Int?
 
+    var shortHost: String {
+        if let sshHost, !sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return sshHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let colon = label.firstIndex(of: ":"), colon != label.startIndex {
+            let prefix = String(label[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !prefix.isEmpty && !prefix.contains("/") {
+                return prefix
+            }
+        }
+        return baseURL.host ?? label
+    }
+
+    var shortRootName: String {
+        let trimmed = rootDir.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let last = URL(fileURLWithPath: trimmed).lastPathComponent
+        return last.isEmpty ? "/" : last
+    }
+
     func authorizedURL(path: String, query: [URLQueryItem] = []) -> URL? {
         guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             return nil

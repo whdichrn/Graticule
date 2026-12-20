@@ -332,6 +332,25 @@ struct CLIHandoffPayload: Decodable, Sendable {
     let rootDir: String
     let initialFiles: [String]
     let isRemote: Bool
+    let sshHost: String?
+
+    init(
+        baseURL: String,
+        token: String?,
+        label: String,
+        rootDir: String,
+        initialFiles: [String],
+        isRemote: Bool,
+        sshHost: String? = nil
+    ) {
+        self.baseURL = baseURL
+        self.token = token
+        self.label = label
+        self.rootDir = rootDir
+        self.initialFiles = initialFiles
+        self.isRemote = isRemote
+        self.sshHost = sshHost
+    }
 
     enum CodingKeys: String, CodingKey {
         case baseURL = "base_url"
@@ -340,6 +359,7 @@ struct CLIHandoffPayload: Decodable, Sendable {
         case rootDir = "root_dir"
         case initialFiles = "initial_files"
         case isRemote = "is_remote"
+        case sshHost = "ssh_host"
     }
 }
 
@@ -513,7 +533,7 @@ final class AppWorkspaceRegistry: ObservableObject {
             rootDir: payload.rootDir,
             webURL: webURL,
             isSSHManaged: false,
-            sshHost: nil,
+            sshHost: payload.sshHost,
             remotePID: nil
         )
         if payload.isRemote {

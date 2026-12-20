@@ -241,33 +241,32 @@ struct WorkspaceWindowView: View {
     }
 
     private var windowTitle: String {
-        let prefix: String = {
-            if let remote = workspace.remoteConnection {
-                return "[\(remote.sshHost ?? remote.label)] "
-            }
-            return ""
-        }()
         if let varName = session.variableName, let path = session.datasetPath {
             let fileName = URL(fileURLWithPath: path).lastPathComponent
             if session.regionHistory.isDrilledDown, let label = session.regionHistory.current?.label {
-                return "\(prefix)\(varName) — \(fileName) · \(label)"
+                return "\(varName) — \(fileName) · \(label)"
             }
-            return "\(prefix)\(varName) — \(fileName)"
+            return "\(varName) — \(fileName)"
         }
         if let remote = workspace.remoteConnection {
-            return "Graticule — \(remote.label)"
+            let rootName = remote.shortRootName
+            return rootName.isEmpty ? remote.shortHost : "\(remote.shortHost) · \(rootName)"
         }
         if let dir = workspace.localRootDir, !dir.isEmpty {
-            return "Graticule — \(URL(fileURLWithPath: dir).lastPathComponent)"
+            return URL(fileURLWithPath: dir).lastPathComponent
         }
         return "Graticule"
     }
 
     private var windowSubtitle: String {
-        if let proj = session.config?.projection {
-            return "-J\(proj)"
+        let proj = session.config.map { "-J\($0.projection)" }
+        if let remote = workspace.remoteConnection {
+            if let proj {
+                return "\(proj) · \(remote.shortHost)"
+            }
+            return remote.shortHost
         }
-        return ""
+        return proj ?? ""
     }
 
     private func polarButton(_ preset: PolarPreset, newWorkspace: Bool = false) -> some View {

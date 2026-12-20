@@ -53,26 +53,46 @@
 
   <main id="workspace" class="workspace">
     <aside class="sidebar">
-      <div class="sidebar-section">
+      <div id="filesSection" class="sidebar-section">
         <div class="sidebar-section-head">
-          <span>Server Files</span>
-          <button id="toggleBrowserBtn" class="btn-link" type="button">Hide</button>
+          <button id="toggleFilesBtn" class="section-toggle" type="button" aria-expanded="true">
+            <span id="filesChevron" class="section-chevron">▾</span>
+            <span>Files</span>
+          </button>
+          <div class="section-actions">
+            <button id="toggleFileFilterBtn" class="icon-btn" type="button" title="Filter files">⌕</button>
+            <button id="filesRefreshBtn" class="icon-btn" type="button" title="Refresh directory">↻</button>
+          </div>
         </div>
         <div id="fileBrowser" class="file-browser">
           <div class="browser-nav">
             <button id="dirUpBtn" class="btn-xs" type="button" disabled>Up</button>
             <span id="dirPath" class="dir-path"></span>
           </div>
+          <div id="fileFilterWrap" class="sidebar-filter hidden">
+            <input id="fileFilter" type="search" placeholder="Filter files…">
+          </div>
           <div id="fileList" class="file-list"></div>
         </div>
-        <div id="browserResizer" class="resizer-h" role="separator" aria-orientation="horizontal" aria-label="Resize Server Files panel"></div>
+        <div id="browserResizer" class="resizer-h" role="separator" aria-orientation="horizontal" aria-label="Resize Files panel"></div>
       </div>
 
-      <div class="sidebar-filter">
-        <input id="varFilter" type="search" placeholder="Filter variables…">
+      <div id="datasetsSection" class="datasets-section">
+        <div class="sidebar-section-head">
+          <button id="toggleDatasetsBtn" class="section-toggle" type="button" aria-expanded="true">
+            <span id="datasetsChevron" class="section-chevron">▾</span>
+            <span>Datasets</span>
+            <span id="datasetCount" class="section-count"></span>
+          </button>
+          <div class="section-actions">
+            <button id="toggleVarFilterBtn" class="icon-btn" type="button" title="Filter variables">⌕</button>
+          </div>
+        </div>
+        <div id="varFilterWrap" class="sidebar-filter hidden">
+          <input id="varFilter" type="search" placeholder="Filter variables…">
+        </div>
+        <div id="datasetTree" class="dataset-tree" role="tree"></div>
       </div>
-
-      <div id="datasetTree" class="dataset-tree" role="tree"></div>
 
       <div class="sidebar-footer">
         <span id="fileCount">0 files</span>

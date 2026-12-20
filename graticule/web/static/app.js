@@ -28,6 +28,9 @@
     activeTab: "info",
     recommendations: [],
     advancedOpen: false,
+    filesExpanded: true,
+    datasetsExpanded: true,
+    lastDirEntries: [],
   };
 
   const PALETTE_STOPS = {
@@ -222,29 +225,36 @@
     };
   }
 
+  function renderFileList() {
+    const q = ($("fileFilter")?.value || "").trim().toLowerCase();
+    const list = $("fileList");
+    list.innerHTML = "";
+    const filtered = state.lastDirEntries.filter((entry) => !q || entry.name.toLowerCase().includes(q));
+    if (!filtered.length) {
+      list.innerHTML = `<div class="file-item muted">${state.lastDirEntries.length ? "No matching files." : "No supported datasets in this folder."}</div>`;
+      return;
+    }
+    for (const entry of filtered) {
+      const el = document.createElement("div");
+      el.className = "file-item";
+      el.innerHTML = `<span>${entry.is_dir ? "▸ " : ""}${escapeHtml(entry.name)}</span><span class="meta">${entry.is_dir ? "dir" : formatSize(entry.size)}</span>`;
+      el.addEventListener("click", () => {
+        if (entry.is_dir) browseDir(entry.path);
+        else openDataset(entry.path);
+      });
+      list.appendChild(el);
+    }
+  }
+
   async function browseDir(dir) {
     try {
       const res = await apiGet(`/api/files?dir=${encodeURIComponent(dir || "")}`);
       state.currentDir = res.dir;
       state.dirParent = res.parent;
+      state.lastDirEntries = res.entries || [];
       $("dirPath").textContent = res.dir;
       $("dirUpBtn").disabled = !res.parent;
-      const list = $("fileList");
-      list.innerHTML = "";
-      if (!res.entries.length) {
-        list.innerHTML = '<div class="file-item muted">No supported datasets in this folder.</div>';
-        return;
-      }
-      for (const entry of res.entries) {
-        const el = document.createElement("div");
-        el.className = "file-item";
-        el.innerHTML = `<span>${entry.is_dir ? "▸ " : ""}${escapeHtml(entry.name)}</span><span class="meta">${entry.is_dir ? "dir" : formatSize(entry.size)}</span>`;
-        el.addEventListener("click", () => {
-          if (entry.is_dir) browseDir(entry.path);
-          else openDataset(entry.path);
-        });
-        list.appendChild(el);
-      }
+      renderFileList();
     } catch (err) {
       showError(err.message);
     }
@@ -258,6 +268,7 @@
       state.datasets.set(meta.file_path, meta);
       state.expandedDatasets.add(meta.file_path);
       $("fileCount").textContent = `${state.datasets.size} file${state.datasets.size === 1 ? "" : "s"}`;
+      $("datasetCount").textContent = state.datasets.size ? String(state.datasets.size) : "";
       const plottables = meta.variables.filter((v) => v.is_2d_plotable);
       if (autoPlotIfSingle && plottables.length === 1) {
         state.inspected = { kind: "variable", path: meta.file_path, varName: plottables[0].name };
@@ -282,16 +293,25 @@
     tree.innerHTML = "";
     let alt = 0;
 
-    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick) => {
+    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick, onToggleExpand = null) => {
       const row = document.createElement("div");
       row.className = `tree-row ${cls}${alt % 2 ? " alt" : ""}${isSelected ? " selected" : ""}`;
       alt += 1;
+      const chevHtml = chevron
+        ? `<button type="button" class="tree-chevron" aria-label="Toggle expand">${chevron}</button>`
+        : '<span class="tree-chevron-spacer"></span>';
       row.innerHTML = `
-        <span class="tree-chevron">${chevron}</span>
+        ${chevHtml}
         <span class="tree-name">${escapeHtml(label)}</span>
         ${isPlotted ? '<span class="tree-plotted-dot"></span>' : ""}
         ${detail ? `<span class="tree-detail">${escapeHtml(detail)}</span>` : ""}
       `;
+      if (chevron && onToggleExpand) {
+        row.querySelector(".tree-chevron").addEventListener("click", (e) => {
+          e.stopPropagation();
+          onToggleExpand();
+        });
+      }
       row.addEventListener("click", onClick);
       if (onDblClick) row.addEventListener("dblclick", onDblClick);
       tree.appendChild(row);
@@ -305,6 +325,11 @@
 
       const dsExpanded = Boolean(q) || state.expandedDatasets.has(meta.file_path);
       const dsSelected = state.inspected?.kind === "dataset" && state.inspected.path === meta.file_path;
+      const toggleDataset = () => {
+        if (state.expandedDatasets.has(meta.file_path)) state.expandedDatasets.delete(meta.file_path);
+        else state.expandedDatasets.add(meta.file_path);
+        renderSidebarTree();
+      };
       addRow(
         "dataset",
         meta.file_name,
@@ -318,11 +343,8 @@
           renderSidebarTree();
           renderInfoPanel();
         },
-        () => {
-          if (state.expandedDatasets.has(meta.file_path)) state.expandedDatasets.delete(meta.file_path);
-          else state.expandedDatasets.add(meta.file_path);
-          renderSidebarTree();
-        }
+        toggleDataset,
+        toggleDataset
       );
 
       if (!dsExpanded) continue;
@@ -330,6 +352,11 @@
       if (plottables.length) {
         const gExp = Boolean(q) || !state.collapsedPlotGroups.has(meta.file_path);
         const gSel = state.inspected?.kind === "group" && state.inspected.path === meta.file_path && state.inspected.isPlotable === true;
+        const togglePlotGroup = () => {
+          if (state.collapsedPlotGroups.has(meta.file_path)) state.collapsedPlotGroups.delete(meta.file_path);
+          else state.collapsedPlotGroups.add(meta.file_path);
+          renderSidebarTree();
+        };
         addRow(
           "group",
           `  Plottable Grids (${plottables.length})`,
@@ -343,11 +370,8 @@
             renderSidebarTree();
             renderInfoPanel();
           },
-          () => {
-            if (state.collapsedPlotGroups.has(meta.file_path)) state.collapsedPlotGroups.delete(meta.file_path);
-            else state.collapsedPlotGroups.add(meta.file_path);
-            renderSidebarTree();
-          }
+          togglePlotGroup,
+          togglePlotGroup
         );
         if (gExp) {
           for (const v of plottables) {
@@ -380,6 +404,11 @@
       if (others.length) {
         const gExp = Boolean(q) || state.expandedOtherGroups.has(meta.file_path);
         const gSel = state.inspected?.kind === "group" && state.inspected.path === meta.file_path && state.inspected.isPlotable === false;
+        const toggleOtherGroup = () => {
+          if (state.expandedOtherGroups.has(meta.file_path)) state.expandedOtherGroups.delete(meta.file_path);
+          else state.expandedOtherGroups.add(meta.file_path);
+          renderSidebarTree();
+        };
         addRow(
           "group",
           `  Coordinates & Other (${others.length})`,
@@ -393,11 +422,8 @@
             renderSidebarTree();
             renderInfoPanel();
           },
-          () => {
-            if (state.expandedOtherGroups.has(meta.file_path)) state.expandedOtherGroups.delete(meta.file_path);
-            else state.expandedOtherGroups.add(meta.file_path);
-            renderSidebarTree();
-          }
+          toggleOtherGroup,
+          toggleOtherGroup
         );
         if (gExp) {
           for (const v of others) {
@@ -1038,14 +1064,40 @@
     document.querySelectorAll(".inspector-tabs .seg-btn").forEach((b) => {
       b.onclick = () => switchTab(b.dataset.tab);
     });
-    $("toggleBrowserBtn").onclick = () => {
-      const fb = $("fileBrowser");
-      const hidden = fb.classList.toggle("hidden");
-      $("browserResizer").classList.toggle("hidden", hidden);
-      $("toggleBrowserBtn").textContent = hidden ? "Show" : "Hide";
+    const syncSidebarSections = () => {
+      $("fileBrowser").classList.toggle("hidden", !state.filesExpanded);
+      $("browserResizer").classList.toggle("hidden", !state.filesExpanded || !state.datasetsExpanded);
+      $("filesChevron").textContent = state.filesExpanded ? "▾" : "▸";
+      $("toggleFilesBtn").setAttribute("aria-expanded", String(state.filesExpanded));
+      $("filesSection").classList.toggle("fill-height", state.filesExpanded && !state.datasetsExpanded);
+
+      $("datasetTree").classList.toggle("hidden", !state.datasetsExpanded);
+      $("datasetsChevron").textContent = state.datasetsExpanded ? "▾" : "▸";
+      $("toggleDatasetsBtn").setAttribute("aria-expanded", String(state.datasetsExpanded));
+      $("datasetsSection").classList.toggle("collapsed", !state.datasetsExpanded);
+      if (!state.datasetsExpanded) $("varFilterWrap").classList.add("hidden");
     };
+    $("toggleFilesBtn").onclick = () => { state.filesExpanded = !state.filesExpanded; syncSidebarSections(); };
+    $("toggleDatasetsBtn").onclick = () => { state.datasetsExpanded = !state.datasetsExpanded; syncSidebarSections(); };
+    $("toggleFileFilterBtn").onclick = () => {
+      if (!state.filesExpanded) { state.filesExpanded = true; syncSidebarSections(); }
+      const hidden = $("fileFilterWrap").classList.toggle("hidden");
+      $("toggleFileFilterBtn").classList.toggle("active", !hidden);
+      if (!hidden) $("fileFilter").focus();
+      else { $("fileFilter").value = ""; renderFileList(); }
+    };
+    $("toggleVarFilterBtn").onclick = () => {
+      if (!state.datasetsExpanded) { state.datasetsExpanded = true; syncSidebarSections(); }
+      const hidden = $("varFilterWrap").classList.toggle("hidden");
+      $("toggleVarFilterBtn").classList.toggle("active", !hidden);
+      if (!hidden) $("varFilter").focus();
+      else { $("varFilter").value = ""; renderSidebarTree(); }
+    };
+    $("filesRefreshBtn").onclick = () => state.currentDir && browseDir(state.currentDir);
     $("dirUpBtn").onclick = () => state.dirParent && browseDir(state.dirParent);
+    $("fileFilter").oninput = renderFileList;
     $("varFilter").oninput = renderSidebarTree;
+    syncSidebarSections();
     $("errorDismissBtn").onclick = clearError;
     $("inspectorToggleBtn").onclick = () => {
       const hidden = $("workspace").classList.toggle("inspector-hidden");
