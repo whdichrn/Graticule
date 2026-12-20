@@ -14,6 +14,7 @@ Examples:
 import argparse
 from dataclasses import dataclass, field
 import getpass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -233,6 +234,83 @@ def _find_free_local_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def compute_backend_hash(source_root: str) -> str:
+    """Compute a deterministic SHA-256 fingerprint over graticule/ source files."""
+    pkg_dir = Path(source_root) / "graticule"
+    digest = hashlib.sha256()
+    rel_files: List[tuple[str, Path]] = []
+    for root, dirs, files in os.walk(pkg_dir):
+        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+        for fname in sorted(files):
+            if fname.endswith(".pyc") or fname == ".DS_Store":
+                continue
+            full = Path(root) / fname
+            rel = full.relative_to(pkg_dir).as_posix()
+            rel_files.append((rel, full))
+    for rel, full in sorted(rel_files, key=lambda item: item[0]):
+        digest.update(rel.encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(full.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _probe_remote_manifest(host: str) -> dict:
+    """Read remote ~/.cache/graticule-remote/.manifest.json and verify server.py & python."""
+    script = r"""
+mf="$HOME/.cache/graticule-remote/.manifest.json"
+srv="$HOME/.cache/graticule-remote/graticule/web/server.py"
+if [ ! -f "$mf" ] || [ ! -f "$srv" ]; then
+  echo "{}"
+  exit 0
+fi
+cat "$mf"
+"""
+    try:
+        res = subprocess.run(
+            ["/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "sh -s"],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout.strip())
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+def _write_remote_manifest(host: str, sha256: str, python_bin: str) -> None:
+    payload = json.dumps({"sha256": sha256, "python": python_bin})
+    subprocess.run(
+        [
+            "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+            'mkdir -p "$HOME/.cache/graticule-remote" && cat > "$HOME/.cache/graticule-remote/.manifest.json"',
+        ],
+        input=payload,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+
+
+def _check_remote_python(host: str, python_bin: str) -> bool:
+    quoted = _shell_quote(python_bin)
+    res = subprocess.run(
+        [
+            "/usr/bin/ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host,
+            f'[ -x {quoted} ] && {quoted} -B -c "import numpy, xarray, netCDF4" >/dev/null 2>&1',
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    return res.returncode == 0
+
+
 def _sync_backend_over_ssh(host: str) -> None:
     source_root = str(Path(__file__).resolve().parent.parent)
     tar_proc = subprocess.Popen(
@@ -325,17 +403,43 @@ def _wait_for_bootstrap(base_url: str, token: Optional[str], timeout_sec: float 
 
 def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) -> int:
     host = spec.ssh_host
-    print(f"Syncing Graticule backend to {host}...", flush=True)
-    _sync_backend_over_ssh(host)
+    source_root = str(Path(__file__).resolve().parent.parent)
+    local_hash = compute_backend_hash(source_root)
+    manifest = _probe_remote_manifest(host)
 
-    remote_py = args.python or _detect_remote_python(host)
+    did_sync = False
+    if manifest.get("sha256") != local_hash:
+        print(f"Syncing Graticule backend to {host}...", flush=True)
+        _sync_backend_over_ssh(host)
+        did_sync = True
+    else:
+        print(f"Remote backend on {host} is up to date (skipping sync).", flush=True)
+
+    did_probe_py = False
+    if args.python:
+        remote_py = args.python
+    elif manifest.get("python") and _check_remote_python(host, str(manifest["python"])):
+        remote_py = str(manifest["python"])
+    else:
+        remote_py = _detect_remote_python(host)
+        did_probe_py = True
+
+    if did_sync or did_probe_py or manifest.get("python") != remote_py or manifest.get("sha256") != local_hash:
+        _write_remote_manifest(host, local_hash, remote_py)
+
     remote_bin = posixpath.dirname(remote_py)
     root_expr = _remote_path_expr(spec.remote_path or "~")
-    remote_cmd = (
+    slurm_flags = ""
+    if args.slurm_partition is not None:
+        slurm_flags += f" --slurm-partition {_shell_quote(args.slurm_partition)}"
+    if args.slurm_threshold_gb is not None:
+        slurm_flags += f" --slurm-threshold-gb {float(args.slurm_threshold_gb)}"
+    inner_cmd = (
         f'env PATH={_shell_quote(remote_bin)}:"$PATH" PYTHONPATH="$HOME/.cache/graticule-remote" '
         f"{_shell_quote(remote_py)} -B -m graticule --serve --host 127.0.0.1 --port 0 "
-        f"--idle-timeout {int(args.idle_timeout or 3600)} --json-startup --root {root_expr}"
+        f"--idle-timeout {int(args.idle_timeout or 3600)} --json-startup --root {root_expr}{slurm_flags}"
     )
+    remote_cmd = f"bash -lc {_shell_quote(inner_cmd)}"
 
     srv = subprocess.Popen(
         [
@@ -444,6 +548,10 @@ def _run_ssh_session(spec: TargetSpec, args: argparse.Namespace, frontend: str) 
 
 
 def _run_local_server(spec: TargetSpec, args: argparse.Namespace, frontend: str) -> int:
+    if args.slurm_partition is not None:
+        os.environ["GRATICULE_SLURM_PARTITION"] = str(args.slurm_partition)
+    if args.slurm_threshold_gb is not None:
+        os.environ["GRATICULE_SLURM_THRESHOLD_GB"] = str(args.slurm_threshold_gb)
     in_hpc = detect_hpc_job()
     host = args.host if args.host is not None else ("0.0.0.0" if in_hpc else "127.0.0.1")
     require_token = not args.no_token
@@ -558,6 +666,8 @@ Examples:
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
     parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints")
     parser.add_argument("--json-startup", action="store_true", help="Print GRATICULE_READY JSON line on startup")
+    parser.add_argument("--slurm-partition", default=None, help="Slurm partition for large-dataset compute offloading")
+    parser.add_argument("--slurm-threshold-gb", type=float, default=None, help="File-size threshold in GiB for Slurm offloading (default: 1.0, 0 disables)")
     return parser
 
 

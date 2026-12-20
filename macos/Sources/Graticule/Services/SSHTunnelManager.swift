@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -306,16 +307,32 @@ final class SSHTunnelManager: ObservableObject {
 
         await disconnect()
 
-        onProgress("Syncing backend to \(host)…")
-        try await Self.syncBackend(host: host, sourceRoot: sourceRoot)
+        onProgress("Checking remote backend cache on \(host)…")
+        let localHash = Self.computeBackendHash(sourceRoot: sourceRoot)
+        let manifest = await Self.probeRemoteManifest(host: host)
+        var didSync = false
+        if manifest.sha256 != localHash {
+            onProgress("Syncing backend to \(host)…")
+            try await Self.syncBackend(host: host, sourceRoot: sourceRoot)
+            didSync = true
+        }
 
         let remotePython: String
         let customPy = profile.pythonPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        var didProbePy = false
         if !customPy.isEmpty {
             remotePython = customPy
+        } else if let cachedPy = manifest.python, !cachedPy.isEmpty,
+                  await Self.checkRemotePython(host: host, pythonPath: cachedPy) {
+            remotePython = cachedPy
         } else {
             onProgress("Detecting Python & GMT on \(host)…")
             remotePython = try await Self.detectRemotePython(host: host)
+            didProbePy = true
+        }
+
+        if didSync || didProbePy || manifest.sha256 != localHash || manifest.python != remotePython {
+            await Self.writeRemoteManifest(host: host, sha256: localHash, pythonPath: remotePython)
         }
 
         onProgress("Starting Graticule backend on \(host)…")
@@ -367,6 +384,124 @@ final class SSHTunnelManager: ObservableObject {
             sshHost: host,
             remotePID: ready.pid
         )
+    }
+
+    private struct RemoteManifest: Decodable, Sendable {
+        let sha256: String?
+        let python: String?
+    }
+
+    nonisolated static func computeBackendHash(sourceRoot: String) -> String {
+        let pkgURL = URL(fileURLWithPath: sourceRoot).appendingPathComponent("graticule", isDirectory: true)
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: pkgURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: []
+        ) else {
+            return ""
+        }
+        var items: [(rel: String, url: URL)] = []
+        let basePath = pkgURL.path.hasSuffix("/") ? pkgURL.path : "\(pkgURL.path)/"
+        for case let fileURL as URL in enumerator {
+            let name = fileURL.lastPathComponent
+            if name == "__pycache__" {
+                enumerator.skipDescendants()
+                continue
+            }
+            if name.hasSuffix(".pyc") || name == ".DS_Store" {
+                continue
+            }
+            guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey]),
+                  vals.isRegularFile == true else {
+                continue
+            }
+            let fullPath = fileURL.path
+            guard fullPath.hasPrefix(basePath) else { continue }
+            items.append((String(fullPath.dropFirst(basePath.count)), fileURL))
+        }
+        items.sort { $0.rel < $1.rel }
+        var hasher = SHA256()
+        for item in items {
+            hasher.update(data: Data(item.rel.utf8))
+            hasher.update(data: Data([0]))
+            if let data = try? Data(contentsOf: item.url) {
+                hasher.update(data: data)
+            }
+            hasher.update(data: Data([0]))
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func probeRemoteManifest(host: String) async -> RemoteManifest {
+        await Task.detached(priority: .userInitiated) {
+            let script = """
+            mf="$HOME/.cache/graticule-remote/.manifest.json"
+            srv="$HOME/.cache/graticule-remote/graticule/web/server.py"
+            if [ ! -f "$mf" ] || [ ! -f "$srv" ]; then
+              echo "{}"
+              exit 0
+            fi
+            cat "$mf"
+            """
+            let ssh = Process()
+            ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            ssh.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "sh -s"]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            ssh.standardInput = inPipe
+            ssh.standardOutput = outPipe
+            ssh.standardError = Pipe()
+            guard (try? ssh.run()) != nil else { return RemoteManifest(sha256: nil, python: nil) }
+            try? inPipe.fileHandleForWriting.write(contentsOf: Data(script.utf8))
+            try? inPipe.fileHandleForWriting.close()
+            ssh.waitUntilExit()
+            guard ssh.terminationStatus == 0 else { return RemoteManifest(sha256: nil, python: nil) }
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            return (try? JSONDecoder().decode(RemoteManifest.self, from: data)) ?? RemoteManifest(sha256: nil, python: nil)
+        }.value
+    }
+
+    private nonisolated static func checkRemotePython(host: String, pythonPath: String) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            let q = shellQuote(pythonPath)
+            let ssh = Process()
+            ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            ssh.arguments = [
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=10",
+                host,
+                "[ -x \(q) ] && \(q) -B -c \"import numpy, xarray, netCDF4\" >/dev/null 2>&1"
+            ]
+            ssh.standardOutput = Pipe()
+            ssh.standardError = Pipe()
+            guard (try? ssh.run()) != nil else { return false }
+            ssh.waitUntilExit()
+            return ssh.terminationStatus == 0
+        }.value
+    }
+
+    private nonisolated static func writeRemoteManifest(host: String, sha256: String, pythonPath: String) async {
+        await Task.detached(priority: .utility) {
+            let payload: [String: String] = ["sha256": sha256, "python": pythonPath]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return }
+            let ssh = Process()
+            ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
+            ssh.arguments = [
+                "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=10",
+                host,
+                "mkdir -p \"$HOME/.cache/graticule-remote\" && cat > \"$HOME/.cache/graticule-remote/.manifest.json\""
+            ]
+            let inPipe = Pipe()
+            ssh.standardInput = inPipe
+            ssh.standardOutput = Pipe()
+            ssh.standardError = Pipe()
+            guard (try? ssh.run()) != nil else { return }
+            try? inPipe.fileHandleForWriting.write(contentsOf: data)
+            try? inPipe.fileHandleForWriting.close()
+            ssh.waitUntilExit()
+        }.value
     }
 
     private nonisolated static func syncBackend(host: String, sourceRoot: String) async throws {
@@ -527,7 +662,8 @@ final class SSHTunnelManager: ObservableObject {
         let pyQuoted = Self.shellQuote(pythonPath)
         let pyBinDir = Self.shellQuote(URL(fileURLWithPath: pythonPath).deletingLastPathComponent().path)
         let prefix = computePrefix.isEmpty ? "" : "\(computePrefix) "
-        let remoteCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\" \(pyQuoted) -B -m graticule --serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)"
+        let innerCmd = "\(prefix)env PATH=\(pyBinDir):\"$PATH\" PYTHONPATH=\"$HOME/.cache/graticule-remote\" \(pyQuoted) -B -m graticule --serve --host 127.0.0.1 --port 0 --idle-timeout 3600 --json-startup --root \(rootExpr)"
+        let remoteCmd = "bash -lc \(Self.shellQuote(innerCmd))"
 
         let ssh = Process()
         ssh.executableURL = URL(fileURLWithPath: "/usr/bin/ssh")
