@@ -42,7 +42,7 @@ struct AboutView: View {
                     .textSelection(.enabled)
             }
 
-            Text("Explore grids and tracks on macOS.\nCreate maps with Generic Mapping Tools (GMT).")
+            Text("Explore grids and tracks.\nCreate maps with Generic Mapping Tools (GMT).")
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 20) {
