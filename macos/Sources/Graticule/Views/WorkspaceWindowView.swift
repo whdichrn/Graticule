@@ -192,13 +192,31 @@ struct WorkspaceWindowView: View {
         }
 
         ToolbarItem(id: "export", placement: .primaryAction) {
-            Button {
-                workspace.exportImage(for: session.id)
+            Menu {
+                Button("Quick Export Image…") {
+                    workspace.quickExportImage(for: session.id)
+                }
+                .disabled(session.currentRender == nil)
+
+                Button("Copy Image") {
+                    workspace.copyCurrentImage(for: session.id)
+                }
+                .disabled(session.currentRender == nil)
+
+                Divider()
+
+                Button("Export Publication Image…") {
+                    workspace.exportImage(for: session.id)
+                }
+
+                Button("Export GMT Script…") {
+                    workspace.exportScript(for: session.id)
+                }
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
             }
             .disabled(session.config == nil)
-            .help("Export publication image (⇧⌘E)")
+            .help("Quick export current image (⌘S) or export publication figure (⇧⌘E)")
         }
 
         ToolbarItem(id: "inspector", placement: .primaryAction) {
@@ -270,6 +288,10 @@ struct WorkspaceWindowView: View {
         switch cmd {
         case .openDataset:
             workspace.openFileDialog(in: sessionID)
+        case .quickExportImage:
+            workspace.quickExportImage(for: sessionID)
+        case .copyImage:
+            workspace.copyCurrentImage(for: sessionID)
         case .exportImage:
             workspace.exportImage(for: sessionID)
         case .exportScript:

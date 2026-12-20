@@ -33,12 +33,14 @@ struct MapCanvasView: NSViewRepresentable {
     let onHoverCoordinate: @MainActor (HoverPosition?) -> Void
     let onZoomChanged: @MainActor (Double) -> Void
     let onBoxSelected: @MainActor (_ u0: Double, _ v0: Double, _ u1: Double, _ v1: Double, _ forceNewWorkspace: Bool) -> Void
+    var onCopyImage: @MainActor () -> Void = {}
 
     func makeNSView(context: Context) -> MapCanvasNSView {
         let view = MapCanvasNSView()
         view.onHoverCoordinate = onHoverCoordinate
         view.onZoomChanged = onZoomChanged
         view.onBoxSelected = onBoxSelected
+        view.onCopyImage = onCopyImage
         return view
     }
 
@@ -46,6 +48,7 @@ struct MapCanvasView: NSViewRepresentable {
         nsView.onHoverCoordinate = onHoverCoordinate
         nsView.onZoomChanged = onZoomChanged
         nsView.onBoxSelected = onBoxSelected
+        nsView.onCopyImage = onCopyImage
         nsView.hoverGrid = hoverGrid
         nsView.setInteractionMode(interactionMode)
         nsView.updateImage(path: imagePath, geometry: geometry, bbox: mapBbox)
@@ -54,9 +57,23 @@ struct MapCanvasView: NSViewRepresentable {
 }
 
 @MainActor
-final class MapCanvasNSView: NSView {
+final class MapCanvasNSView: NSView, NSUserInterfaceValidations {
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
+
+    var onCopyImage: () -> Void = {}
+
+    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) {
+            return loadedImagePath != nil
+        }
+        return false
+    }
+
+    @objc func copy(_ sender: Any?) {
+        guard loadedImagePath != nil else { return }
+        onCopyImage()
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)

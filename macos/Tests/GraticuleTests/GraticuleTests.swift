@@ -787,6 +787,43 @@ final class GraticuleTests: XCTestCase {
         XCTAssertGreaterThan(view.bounds.width, 1)
     }
 
+    func testQuickImageExporterPNGJPEGAndTIFF() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("graticule_quick_export_\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 8,
+            pixelsHigh: 8,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        let pngData = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        let srcURL = dir.appendingPathComponent("preview.png")
+        try pngData.write(to: srcURL)
+
+        let outPNG = dir.appendingPathComponent("out.png")
+        let outJPG = dir.appendingPathComponent("out.jpg")
+        let outTIF = dir.appendingPathComponent("out.tiff")
+
+        try QuickImageExporter.exportPreviewImage(from: srcURL.path, to: outPNG)
+        try QuickImageExporter.exportPreviewImage(from: srcURL.path, to: outJPG)
+        try QuickImageExporter.exportPreviewImage(from: srcURL.path, to: outTIF)
+
+        XCTAssertEqual(try Data(contentsOf: outPNG), pngData)
+        let jpgBytes = try Data(contentsOf: outJPG)
+        XCTAssertGreaterThan(jpgBytes.count, 100)
+        XCTAssertEqual(jpgBytes.prefix(2), Data([0xFF, 0xD8]))
+        let tifBytes = try Data(contentsOf: outTIF)
+        XCTAssertGreaterThan(tifBytes.count, 100)
+    }
+
     @MainActor
     private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
         if let result = view as? T, matching(result) { return result }

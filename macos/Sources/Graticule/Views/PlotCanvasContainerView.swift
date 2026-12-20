@@ -62,6 +62,9 @@ struct PlotCanvasContainerView: View {
                                     forceNewWorkspace: forceNewWorkspace
                                 )
                             }
+                        },
+                        onCopyImage: {
+                            workspace.copyCurrentImage(for: session.id)
                         }
                     )
                 } else if session.isRendering {

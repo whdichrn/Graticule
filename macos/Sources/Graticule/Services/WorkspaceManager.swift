@@ -1,7 +1,88 @@
 import AppKit
 import Combine
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
+
+enum QuickImageExporter {
+    enum ExportError: LocalizedError {
+        case missingSourceImage
+        case unsupportedFormat(String)
+        case encodingFailed(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .missingSourceImage:
+                return "Current rendered image is no longer available."
+            case .unsupportedFormat(let ext):
+                return "Unsupported quick export format: .\(ext)"
+            case .encodingFailed(let reason):
+                return "Image encoding failed: \(reason)"
+            }
+        }
+    }
+
+    static func exportPreviewImage(from sourcePath: String, to destinationURL: URL) throws {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourcePath) else {
+            throw ExportError.missingSourceImage
+        }
+        let ext = destinationURL.pathExtension.lowercased()
+        if ext.isEmpty || ext == "png" {
+            let data = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+            try data.write(to: destinationURL, options: .atomic)
+            return
+        }
+        let targetType: UTType
+        switch ext {
+        case "jpg", "jpeg":
+            targetType = .jpeg
+        case "tif", "tiff":
+            targetType = .tiff
+        default:
+            throw ExportError.unsupportedFormat(ext)
+        }
+        let srcURL = URL(fileURLWithPath: sourcePath)
+        guard let source = CGImageSourceCreateWithURL(srcURL as CFURL, nil),
+              let cgImage = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw ExportError.encodingFailed("Could not read rendered PNG.")
+        }
+        guard let dest = CGImageDestinationCreateWithURL(
+            destinationURL as CFURL,
+            targetType.identifier as CFString,
+            1,
+            nil
+        ) else {
+            throw ExportError.encodingFailed("Could not create destination image.")
+        }
+        let props: CFDictionary? = (targetType == .jpeg)
+            ? [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary
+            : nil
+        CGImageDestinationAddImage(dest, cgImage, props)
+        guard CGImageDestinationFinalize(dest) else {
+            throw ExportError.encodingFailed("Failed to finalize \(ext.uppercased()) output.")
+        }
+    }
+
+    static func copyImageToPasteboard(from sourcePath: String) throws -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sourcePath) else {
+            throw ExportError.missingSourceImage
+        }
+        let data = try Data(contentsOf: URL(fileURLWithPath: sourcePath))
+        guard let image = NSImage(data: data) else {
+            throw ExportError.encodingFailed("Could not decode rendered image.")
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let item = NSPasteboardItem()
+        item.setData(data, forType: .png)
+        if let tiff = image.tiffRepresentation {
+            item.setData(tiff, forType: .tiff)
+        }
+        return pb.writeObjects([item])
+    }
+}
 
 enum WorkspaceDestination {
     case window, tab
@@ -844,6 +925,48 @@ final class WorkspaceManager: ObservableObject {
             await applySubregion(inSession: sessionID, region: selected, openInNewWorkspace: newWorkspace)
         } catch {
             source.errorMessage = error.localizedDescription
+        }
+    }
+
+    func quickExportImage(for sessionID: UUID) {
+        let target = session(for: sessionID)
+        guard let render = target.currentRender,
+              FileManager.default.fileExists(atPath: render.imagePath) else {
+            target.statusText = "Render a plot before exporting."
+            return
+        }
+        let baseName = target.config?.exportName ?? "map"
+        let panel = NSSavePanel()
+        panel.title = "Quick Export Current Image"
+        panel.message = "Saves the currently displayed rendered image instantly without re-rendering."
+        panel.nameFieldStringValue = "\(baseName).png"
+        panel.allowedContentTypes = [.png, .jpeg, .tiff]
+        panel.allowsOtherFileTypes = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            try QuickImageExporter.exportPreviewImage(from: render.imagePath, to: url)
+            target.statusText = "Saved \(url.lastPathComponent) (current preview)"
+        } catch {
+            target.errorMessage = "Quick export failed: \(error.localizedDescription)"
+        }
+    }
+
+    func copyCurrentImage(for sessionID: UUID) {
+        let target = session(for: sessionID)
+        guard let render = target.currentRender,
+              FileManager.default.fileExists(atPath: render.imagePath) else {
+            target.statusText = "Render a plot before copying."
+            return
+        }
+        do {
+            if try QuickImageExporter.copyImageToPasteboard(from: render.imagePath) {
+                target.statusText = "Copied current image to clipboard"
+            } else {
+                target.errorMessage = "Copy failed: could not write image to clipboard."
+            }
+        } catch {
+            target.errorMessage = "Copy failed: \(error.localizedDescription)"
         }
     }
 

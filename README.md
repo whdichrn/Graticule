@@ -43,7 +43,7 @@ graticule dataset.nc -i
 # Render a publication PNG
 graticule dataset.nc -v elevation -o map.png -J IntMollOcean -C turbo --mask land --dpi 300
 
-# Plot a satellite track using the Haxby palette
+# Plot a geolocated track using the Haxby palette
 graticule example.nc -v value -C haxby -o track.png
 
 # Render a regional plot with explicit -R and -T range

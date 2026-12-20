@@ -3,6 +3,8 @@ import SwiftUI
 
 enum AppCommandKind: Sendable {
     case openDataset
+    case quickExportImage
+    case copyImage
     case exportImage
     case exportScript
     case openScriptEditor
@@ -171,7 +173,19 @@ struct GraticuleApp: App {
 
                 Divider()
 
-                Button("Export Image…") {
+                Button("Quick Export Image…") {
+                    post(.quickExportImage)
+                }
+                .keyboardShortcut("s", modifiers: .command)
+
+                Button("Copy Image") {
+                    post(.copyImage)
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Export Publication Image…") {
                     post(.exportImage)
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
