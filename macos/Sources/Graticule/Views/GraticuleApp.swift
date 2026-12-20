@@ -125,6 +125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let toolbarMenuMonitor { NSEvent.removeMonitor(toolbarMenuMonitor) }
+        WorkspaceManager.shared.sshManager.terminateImmediately()
         WorkspaceManager.shared.rpc.terminateImmediately()
     }
 }
@@ -158,6 +159,18 @@ struct GraticuleApp: App {
                     post(.openDataset)
                 }
                 .keyboardShortcut("o", modifiers: .command)
+
+                Button("Connect to Remote Server…") {
+                    WorkspaceManager.shared.showRemoteConnectSheet = true
+                }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+
+                Button("Disconnect Remote Server") {
+                    Task { await WorkspaceManager.shared.disconnectRemote() }
+                }
+                .disabled(WorkspaceManager.shared.remoteConnection == nil)
+
+                Divider()
 
                 Button("New Window") {
                     WorkspaceManager.shared.openWorkspace(.window)

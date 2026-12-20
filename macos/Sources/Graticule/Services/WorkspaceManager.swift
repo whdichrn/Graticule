@@ -331,6 +331,7 @@ final class WorkspaceManager: ObservableObject {
 
     let environment = BackendEnvironment()
     let rpc = RPCClient()
+    let sshManager = SSHTunnelManager()
 
     @Published var datasets: [DatasetMeta] = []
     @Published var sessions: [UUID: PlotSession] = [:]
@@ -342,6 +343,12 @@ final class WorkspaceManager: ObservableObject {
     @Published var cnBorderStatus: CNBorderStatus?
     @Published var isDownloadingCNBorder = false
     @Published var cnBorderError: String?
+    @Published var remoteConnection: RemoteConnectionConfig?
+    @Published var showRemoteConnectSheet = false
+    @Published var showRemoteFileBrowser = false
+    @Published var isConnectingRemote = false
+    @Published var remoteStatusMessage: String?
+    @Published var remoteConnectError: String?
 
     var openWindowHandler: ((UUID) -> Void)?
     private var tabWindows: [UUID: NSWindow] = [:]
@@ -369,6 +376,10 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func restartBackend() async {
+        if remoteConnection != nil {
+            await disconnectRemote()
+            return
+        }
         await rpc.restart(
             pythonPath: environment.resolvedPythonPath,
             gmtPath: environment.resolvedGMTPath,
@@ -377,6 +388,138 @@ final class WorkspaceManager: ObservableObject {
         didStartBackend = true
         await pingBackend()
         await refreshCNBorderStatus()
+    }
+
+    @discardableResult
+    func connectSSH(profile: SSHProfile) async -> Bool {
+        guard !isConnectingRemote else { return false }
+        guard let sourceRoot = environment.resolvedSourceRoot else {
+            remoteConnectError = SSHTunnelError.missingSourceRoot.localizedDescription
+            return false
+        }
+        isConnectingRemote = true
+        remoteConnectError = nil
+        remoteStatusMessage = "Preparing SSH connection…"
+        defer {
+            isConnectingRemote = false
+            remoteStatusMessage = nil
+        }
+        do {
+            let config = try await sshManager.connect(profile: profile, sourceRoot: sourceRoot) { [weak self] msg in
+                self?.remoteStatusMessage = msg
+            }
+            await activateRemote(config)
+            return true
+        } catch {
+            remoteConnectError = error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func connectRemoteURL(rawURL: String, token: String) async -> Bool {
+        guard !isConnectingRemote else { return false }
+        isConnectingRemote = true
+        remoteConnectError = nil
+        remoteStatusMessage = "Connecting to remote server…"
+        defer {
+            isConnectingRemote = false
+            remoteStatusMessage = nil
+        }
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme, scheme == "http" || scheme == "https",
+              let host = components.host, !host.isEmpty else {
+            remoteConnectError = "Invalid server URL. Expected http://host:port/?token=..."
+            return false
+        }
+        let urlToken = components.queryItems?.first(where: { $0.name == "token" })?.value
+        let overrideToken = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedToken = overrideToken.isEmpty ? urlToken : overrideToken
+        components.path = ""
+        components.query = nil
+        components.fragment = nil
+        guard let baseURL = components.url else {
+            remoteConnectError = "Could not normalize remote server URL."
+            return false
+        }
+        let webURL: URL = {
+            if let resolvedToken, !resolvedToken.isEmpty,
+               var wc = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+                wc.queryItems = [URLQueryItem(name: "token", value: resolvedToken)]
+                if let built = wc.url { return built }
+            }
+            return baseURL
+        }()
+        let label = components.port.map { "\(host):\($0)" } ?? host
+        let probe = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: resolvedToken,
+            label: label,
+            rootDir: "",
+            webURL: webURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        await rpc.configureRemote(probe)
+        do {
+            let listing = try await rpc.listRemoteDirectory(path: nil)
+            let finalConfig = RemoteConnectionConfig(
+                baseURL: baseURL,
+                token: resolvedToken,
+                label: label,
+                rootDir: listing.rootDir,
+                webURL: webURL,
+                isSSHManaged: false,
+                sshHost: nil,
+                remotePID: nil
+            )
+            await activateRemote(finalConfig)
+            return true
+        } catch {
+            await rpc.clearRemote()
+            await rpc.configure(
+                pythonPath: environment.resolvedPythonPath,
+                gmtPath: environment.resolvedGMTPath,
+                sourceRoot: environment.resolvedSourceRoot
+            )
+            remoteConnectError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func activateRemote(_ config: RemoteConnectionConfig) async {
+        resetLoadedDatasetsForBackendSwitch()
+        remoteConnection = config
+        didStartBackend = true
+        await rpc.configureRemote(config)
+        await pingBackend()
+        await refreshCNBorderStatus()
+        showRemoteFileBrowser = true
+    }
+
+    func disconnectRemote() async {
+        resetLoadedDatasetsForBackendSwitch()
+        await sshManager.disconnect()
+        await rpc.clearRemote()
+        remoteConnection = nil
+        remoteConnectError = nil
+        remoteStatusMessage = nil
+        showRemoteFileBrowser = false
+        await rpc.configure(
+            pythonPath: environment.resolvedPythonPath,
+            gmtPath: environment.resolvedGMTPath,
+            sourceRoot: environment.resolvedSourceRoot
+        )
+        didStartBackend = true
+        await pingBackend()
+        await refreshCNBorderStatus()
+    }
+
+    private func resetLoadedDatasetsForBackendSwitch() {
+        let allPaths = Set(datasets.map(\.filePath))
+        closeDatasets(paths: allPaths)
     }
 
     func refreshCNBorderStatus() async {
@@ -581,6 +724,11 @@ final class WorkspaceManager: ObservableObject {
     }
 
     func openFileDialog(in sessionID: UUID? = nil) {
+        if remoteConnection != nil {
+            if let sessionID { activeSessionID = sessionID }
+            showRemoteFileBrowser = true
+            return
+        }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
@@ -597,17 +745,38 @@ final class WorkspaceManager: ObservableObject {
         }
     }
 
-    func openFiles(_ urls: [URL], preferredSessionID: UUID? = nil, isDrop: Bool = false) async {
+    func openRemotePaths(_ paths: [String], preferredSessionID: UUID? = nil) async {
         await ensureBackendConfigured()
-        for (index, url) in urls.enumerated() {
-            let standardized = url.standardizedFileURL
-            NSDocumentController.shared.noteNewRecentDocumentURL(standardized)
+        await openDatasetPaths(paths, recordRecents: false, preferredSessionID: preferredSessionID, isDrop: false)
+    }
+
+    func openFiles(_ urls: [URL], preferredSessionID: UUID? = nil, isDrop: Bool = false) async {
+        if remoteConnection != nil {
+            showRemoteFileBrowser = true
+            return
+        }
+        await ensureBackendConfigured()
+        let paths = urls.map { $0.standardizedFileURL.path }
+        await openDatasetPaths(paths, recordRecents: true, preferredSessionID: preferredSessionID, isDrop: isDrop)
+    }
+
+    private func openDatasetPaths(
+        _ paths: [String],
+        recordRecents: Bool,
+        preferredSessionID: UUID? = nil,
+        isDrop: Bool = false
+    ) async {
+        for (index, rawPath) in paths.enumerated() {
+            if recordRecents {
+                NSDocumentController.shared.noteNewRecentDocumentURL(URL(fileURLWithPath: rawPath))
+            }
+            let displayName = URL(fileURLWithPath: rawPath).lastPathComponent
             do {
                 let meta: DatasetMeta
-                if let existing = datasets.first(where: { $0.filePath == standardized.path }) {
+                if let existing = datasets.first(where: { $0.filePath == rawPath }) {
                     meta = existing
                 } else {
-                    meta = try await rpc.openDataset(path: standardized.path)
+                    meta = try await rpc.openDataset(path: rawPath)
                     if dataset(for: meta.filePath) == nil {
                         datasets.append(meta)
                     }
@@ -629,7 +798,7 @@ final class WorkspaceManager: ObservableObject {
                 } else if index == 0,
                           let sid = preferredSessionID,
                           let current = sessions[sid],
-                          urls.count == 1,
+                          paths.count == 1,
                           current.datasetPath == meta.filePath {
                     targetSession = current
                 } else {
@@ -672,7 +841,7 @@ final class WorkspaceManager: ObservableObject {
                 }
             } catch {
                 if let sid = preferredSessionID ?? activeSessionID, let session = sessions[sid] {
-                    session.errorMessage = "Failed to open \(standardized.lastPathComponent): \(error.localizedDescription)"
+                    session.errorMessage = "Failed to open \(displayName): \(error.localizedDescription)"
                 } else {
                     backendError = error.localizedDescription
                 }

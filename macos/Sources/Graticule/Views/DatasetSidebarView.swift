@@ -57,23 +57,44 @@ struct DatasetSidebarView: View {
 
             Divider()
 
-            HStack {
+            HStack(spacing: 8) {
                 Button {
                     workspace.openFileDialog(in: session.id)
                 } label: {
-                    Label("Open Dataset…", systemImage: "plus")
+                    Label(workspace.remoteConnection == nil ? "Open Dataset…" : "Remote Files…", systemImage: workspace.remoteConnection == nil ? "plus" : "externaldrive.connected.to.line.below")
                 }
                 .buttonStyle(.borderless)
                 .font(.subheadline)
+                .lineLimit(1)
                 Spacer()
-                if !workspace.datasets.isEmpty {
+                if let remote = workspace.remoteConnection {
+                    Button {
+                        workspace.showRemoteConnectSheet = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 6, height: 6)
+                            Text(remote.sshHost ?? remote.label)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Connected to \(remote.label)")
+                } else if !workspace.datasets.isEmpty {
                     Text("\(workspace.datasets.count) file\(workspace.datasets.count == 1 ? "" : "s")")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .frame(height: 32)
+            .frame(maxWidth: .infinity)
+            .background(.bar)
         }
     }
 }
@@ -744,12 +765,14 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 cdlItem.representedObject = dataset.filePath
                 menu.addItem(cdlItem)
 
-                menu.addItem(.separator())
+                if workspace.remoteConnection == nil {
+                    menu.addItem(.separator())
 
-                let finderItem = NSMenuItem(title: "Reveal in Finder", action: #selector(menuRevealInFinder(_:)), keyEquivalent: "")
-                finderItem.target = self
-                finderItem.representedObject = dataset.filePath
-                menu.addItem(finderItem)
+                    let finderItem = NSMenuItem(title: "Reveal in Finder", action: #selector(menuRevealInFinder(_:)), keyEquivalent: "")
+                    finderItem.target = self
+                    finderItem.representedObject = dataset.filePath
+                    menu.addItem(finderItem)
+                }
 
             case .variable(let dataset, let variable):
                 let ctx = VariableMenuContext(datasetPath: dataset.filePath, variableName: variable.name)

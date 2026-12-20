@@ -727,3 +727,73 @@ enum ProjectionCenterHelper {
         return [lon0 - 180.0, lon0 + 180.0, s, n]
     }
 }
+
+struct RemoteConnectionConfig: Codable, Sendable, Equatable {
+    let baseURL: URL
+    let token: String?
+    let label: String
+    let rootDir: String
+    let webURL: URL
+    let isSSHManaged: Bool
+    let sshHost: String?
+    let remotePID: Int?
+
+    func authorizedURL(path: String, query: [URLQueryItem] = []) -> URL? {
+        guard var components = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
+            return nil
+        }
+        let normalizedPath = path.hasPrefix("/") ? path : "/\(path)"
+        components.path = normalizedPath
+        components.queryItems = query.isEmpty ? nil : query
+        return components.url
+    }
+}
+
+struct RemoteFileEntry: Codable, Sendable, Equatable, Identifiable {
+    let name: String
+    let path: String
+    let isDir: Bool
+    let size: Int64
+
+    var id: String { path }
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case path
+        case isDir = "is_dir"
+        case size
+    }
+}
+
+struct RemoteDirectoryListing: Codable, Sendable, Equatable {
+    let dir: String
+    let rootDir: String
+    let parent: String?
+    let entries: [RemoteFileEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case dir
+        case rootDir = "root_dir"
+        case parent
+        case entries
+    }
+}
+
+struct SSHProfile: Codable, Sendable, Equatable, Identifiable {
+    var id: String { "\(host)::\(rootPath)" }
+    var host: String
+    var rootPath: String
+    var pythonPath: String
+    var computePrefix: String
+
+    init(host: String, rootPath: String, pythonPath: String = "", computePrefix: String = "") {
+        self.host = host
+        self.rootPath = rootPath
+        self.pythonPath = pythonPath
+        self.computePrefix = computePrefix
+    }
+
+    var displayLabel: String {
+        rootPath.isEmpty ? host : "\(host):\(rootPath)"
+    }
+}

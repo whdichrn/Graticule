@@ -18,6 +18,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, quote, urlparse
 import webbrowser
@@ -84,6 +85,11 @@ def _normalize_export_format(fmt: str) -> str:
     return low
 
 
+class _GraticuleHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 class GraticuleWebServer:
     """Thread-safe local/SSH HTTP server wrapping GraticuleService."""
 
@@ -95,18 +101,28 @@ class GraticuleWebServer:
         initial_files: Iterable[str] = (),
         token: Optional[str] = None,
         require_token: bool = True,
+        idle_timeout: float = 0.0,
     ):
         self.host = host
-        self.root_dir = os.path.realpath(root_dir or os.getcwd())
+        self.root_lexical = os.path.abspath(os.path.expanduser(root_dir or os.getcwd()))
+        self.root_dir = os.path.realpath(self.root_lexical)
+        self._allowed_lock = threading.Lock()
         self.allowed_files: Set[str] = set()
         self.initial_files: List[str] = []
         for raw_path in initial_files:
-            real = os.path.realpath(raw_path)
+            lex = os.path.abspath(os.path.expanduser(raw_path))
+            real = os.path.realpath(lex)
             if os.path.isfile(real):
                 self.allowed_files.add(real)
                 self.initial_files.append(real)
         self.require_token = bool(require_token)
         self.token: Optional[str] = (token or secrets.token_urlsafe(24)) if self.require_token else None
+        self.idle_timeout = max(0.0, float(idle_timeout or 0.0))
+        self._last_activity = time.monotonic()
+        self._stop_watchdog = threading.Event()
+        self._watchdog_thread: Optional[threading.Thread] = None
+        self._serving = False
+        self._closed = False
 
         self.service = GraticuleService()
         self._preview_lock = threading.Lock()
@@ -114,6 +130,25 @@ class GraticuleWebServer:
 
         self._httpd = self._build_httpd(host, port)
         self.port = int(self._httpd.server_address[1])
+        if self.idle_timeout > 0.0:
+            self._start_idle_watchdog()
+
+    def _touch_activity(self) -> None:
+        self._last_activity = time.monotonic()
+
+    def _start_idle_watchdog(self) -> None:
+        def _watch() -> None:
+            interval = max(0.05, min(15.0, self.idle_timeout / 4.0))
+            while not self._stop_watchdog.wait(interval):
+                if (time.monotonic() - self._last_activity) >= self.idle_timeout:
+                    try:
+                        self._httpd.shutdown()
+                    except Exception:
+                        pass
+                    return
+
+        self._watchdog_thread = threading.Thread(target=_watch, name="graticule-idle-watchdog", daemon=True)
+        self._watchdog_thread.start()
 
     def _build_httpd(self, host: str, port: int) -> ThreadingHTTPServer:
         owner = self
@@ -200,6 +235,7 @@ class GraticuleWebServer:
                 return False
 
             def do_GET(self) -> None:  # noqa: N802
+                owner._touch_activity()
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)
@@ -252,7 +288,9 @@ class GraticuleWebServer:
                                 "version": ping["version"],
                                 "gmt_version": ping["gmt_version"],
                                 "gs_available": bool(ping["gs_bin"]),
-                                "root_dir": owner.root_dir,
+                                "gs_bin": ping["gs_bin"],
+                                "python": ping["python"],
+                                "root_dir": owner.root_lexical,
                                 "initial_files": list(owner.initial_files),
                                 "cpts": cpts,
                             },
@@ -262,7 +300,7 @@ class GraticuleWebServer:
                     if path == "/api/files":
                         if not self._require_auth_api(query):
                             return
-                        target_dir = query.get("dir", [owner.root_dir])[0] or owner.root_dir
+                        target_dir = query.get("dir", [owner.root_lexical])[0] or owner.root_lexical
                         result = owner.list_directory(target_dir)
                         self._send_json(200, {"ok": True, "result": result})
                         return
@@ -275,13 +313,15 @@ class GraticuleWebServer:
                         if not preview_path or not os.path.isfile(preview_path):
                             self._send_error_json(404, "Preview not found or expired.")
                             return
+                        ext = os.path.splitext(preview_path)[1].lower() or ".png"
+                        ctype, _ = mimetypes.guess_type(preview_path)
                         headers: List[Tuple[str, str]] = []
                         if query.get("download", ["0"])[0] == "1":
-                            dl_name = _sanitize_filename(query.get("name", ["map.png"])[0], "map")
-                            if not dl_name.lower().endswith(".png"):
-                                dl_name += ".png"
+                            dl_name = _sanitize_filename(query.get("name", [f"map{ext}"])[0], "map")
+                            if not dl_name.lower().endswith(ext):
+                                dl_name += ext
                             headers.append(("Content-Disposition", f'attachment; filename="{dl_name}"'))
-                        self._send_bytes(200, Path(preview_path).read_bytes(), "image/png", extra_headers=headers)
+                        self._send_bytes(200, Path(preview_path).read_bytes(), ctype or "image/png", extra_headers=headers)
                         return
 
                     self._send_error_json(404, "Unknown endpoint.")
@@ -293,6 +333,7 @@ class GraticuleWebServer:
                     self._send_error_json(500, str(exc))
 
             def do_POST(self) -> None:  # noqa: N802
+                owner._touch_activity()
                 parsed = urlparse(self.path)
                 path = parsed.path
                 query = parse_qs(parsed.query)
@@ -387,8 +428,40 @@ class GraticuleWebServer:
                         self._send_json(200, {"ok": True, "result": result})
                         return
 
+                    if path == "/api/parse_script":
+                        fb = body.get("fallback_config")
+                        if isinstance(fb, dict):
+                            owner.validate_config_paths(fb)
+                        result = owner.service.dispatch("parse_script", body)
+                        self._send_json(200, {"ok": True, "result": result})
+                        return
+
+                    if path == "/api/run_script":
+                        fb = body.get("fallback_config")
+                        if isinstance(fb, dict):
+                            owner.validate_config_paths(fb)
+                        result = owner.run_heavy(owner.service.dispatch, "run_script", body)
+                        image_path = result.pop("image_path", None)
+                        if image_path and os.path.isfile(image_path):
+                            pid = owner.register_preview(image_path)
+                            result["preview_id"] = pid
+                            result["image_url"] = f"/api/preview/{pid}"
+                            ext = os.path.splitext(image_path)[1].lower() or ".png"
+                            result["download_url"] = f"/api/preview/{pid}?download=1&name=custom{ext}"
+                        self._send_json(200, {"ok": True, "result": result})
+                        return
+
                     if path == "/api/cn_border_status":
                         result = owner.service.dispatch("cn_border_status", body)
+                        self._send_json(200, {"ok": True, "result": result})
+                        return
+
+                    if path == "/api/install_cn_border":
+                        if body.get("dest_dir"):
+                            owner.validate_path(str(body["dest_dir"]))
+                        if body.get("zip_path"):
+                            owner.validate_path(str(body["zip_path"]))
+                        result = owner.run_heavy(owner.service.dispatch, "install_cn_border", body)
                         self._send_json(200, {"ok": True, "result": result})
                         return
 
@@ -402,23 +475,35 @@ class GraticuleWebServer:
                 except Exception as exc:
                     self._send_error_json(500, str(exc))
 
-        return ThreadingHTTPServer((host, port), Handler)
+        return _GraticuleHTTPServer((host, port), Handler)
 
     def run_heavy(self, fn, *args, **kwargs):
         return self.service._heavy_pool.submit(fn, *args, **kwargs).result()
 
+    @staticmethod
+    def _is_within(target: str, root: str) -> bool:
+        try:
+            return os.path.commonpath([target, root]) == root
+        except ValueError:
+            return False
+
     def validate_path(self, raw_path: str) -> str:
         if not raw_path:
             raise ValueError("Missing path.")
-        real = os.path.realpath(os.path.expanduser(raw_path))
-        if real in self.allowed_files:
-            return real
-        try:
-            common = os.path.commonpath([real, self.root_dir])
-        except ValueError:
+        lex = os.path.abspath(os.path.expanduser(raw_path))
+        real = os.path.realpath(lex)
+        with self._allowed_lock:
+            if real in self.allowed_files:
+                return real
+        in_real_root = self._is_within(real, self.root_dir)
+        in_lex_root = self._is_within(lex, self.root_lexical) or self._is_within(lex, self.root_dir)
+        if not (in_real_root or in_lex_root):
             raise PermissionError("Access outside configured root directory is denied.")
-        if common != self.root_dir:
-            raise PermissionError("Access outside configured root directory is denied.")
+        # Record symlink-resolved files opened through a valid path under --root
+        # so follow-up render/scan/sample requests using meta.file_path succeed.
+        if not in_real_root and os.path.isfile(real):
+            with self._allowed_lock:
+                self.allowed_files.add(real)
         return real
 
     def validate_source_and_spec(self, source_path: Optional[str], grid_spec: Optional[str]) -> None:
@@ -435,31 +520,29 @@ class GraticuleWebServer:
             self.validate_path(str(cfg["cn_border_dir"]))
 
     def list_directory(self, raw_dir: str) -> Dict[str, Any]:
-        real_dir = self.validate_path(raw_dir)
+        lex_dir = os.path.abspath(os.path.expanduser(raw_dir))
+        real_dir = self.validate_path(lex_dir)
         if not os.path.isdir(real_dir):
             raise FileNotFoundError(f"Directory not found: {raw_dir}")
         entries: List[Dict[str, Any]] = []
         for name in sorted(os.listdir(real_dir), key=lambda s: s.lower()):
             if name.startswith("."):
                 continue
-            full = os.path.join(real_dir, name)
+            logical_full = os.path.join(lex_dir, name)
             try:
-                if os.path.isdir(full):
-                    entries.append({"name": name, "path": full, "is_dir": True, "size": 0})
-                elif os.path.isfile(full) and os.path.splitext(name)[1].lower() in SUPPORTED_EXTENSIONS:
-                    entries.append({"name": name, "path": full, "is_dir": False, "size": os.path.getsize(full)})
+                if os.path.isdir(logical_full):
+                    entries.append({"name": name, "path": logical_full, "is_dir": True, "size": 0})
+                elif os.path.isfile(logical_full) and os.path.splitext(name)[1].lower() in SUPPORTED_EXTENSIONS:
+                    entries.append({"name": name, "path": logical_full, "is_dir": False, "size": os.path.getsize(logical_full)})
             except OSError:
                 continue
         entries.sort(key=lambda item: (not item["is_dir"], item["name"].lower()))
         parent: Optional[str] = None
-        if real_dir != self.root_dir:
-            cand = os.path.dirname(real_dir)
-            try:
-                if os.path.commonpath([cand, self.root_dir]) == self.root_dir:
-                    parent = cand
-            except ValueError:
-                parent = None
-        return {"dir": real_dir, "root_dir": self.root_dir, "parent": parent, "entries": entries}
+        if lex_dir not in (self.root_lexical, self.root_dir):
+            cand = os.path.dirname(lex_dir)
+            if self._is_within(cand, self.root_lexical) or self._is_within(cand, self.root_dir):
+                parent = cand
+        return {"dir": lex_dir, "root_dir": self.root_lexical, "parent": parent, "entries": entries}
 
     def register_preview(self, image_path: str) -> str:
         pid = secrets.token_urlsafe(16)
@@ -481,13 +564,22 @@ class GraticuleWebServer:
         return base
 
     def serve_forever(self) -> None:
-        self._httpd.serve_forever()
+        self._serving = True
+        try:
+            self._httpd.serve_forever()
+        finally:
+            self._serving = False
 
     def close(self) -> None:
-        try:
-            self._httpd.shutdown()
-        except Exception:
-            pass
+        if self._closed:
+            return
+        self._closed = True
+        self._stop_watchdog.set()
+        if self._serving:
+            try:
+                self._httpd.shutdown()
+            except Exception:
+                pass
         try:
             self._httpd.server_close()
         except Exception:
@@ -502,15 +594,25 @@ def build_serve_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("files", nargs="*", help="Optional dataset files to open on launch")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default: 127.0.0.1)")
-    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765)")
+    parser.add_argument("--port", type=int, default=8765, help="Bind port (default: 8765; 0 picks a free port)")
     parser.add_argument("--root", default=None, help="Root directory allowed for file browsing (default: cwd)")
     parser.add_argument("--open", dest="open_browser", action="store_true", help="Open Web UI in default browser")
-    parser.add_argument("--no-token", action="store_true", help="Disable session access token (trusted local use only)")
+    parser.add_argument("--no-token", action="store_true", help="Disable session access token (loopback only)")
+    parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
+    parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints (for HPC compute nodes)")
+    parser.add_argument("--json-startup", action="store_true", help="Print a machine-readable GRATICULE_READY JSON line on startup")
     return parser
 
 
 def run_serve_cli(argv: List[str]) -> int:
     args = build_serve_parser().parse_args(argv)
+    if args.no_token and args.host not in ("127.0.0.1", "localhost", "::1"):
+        print(
+            "Error: --no-token is only allowed on loopback hosts (127.0.0.1, localhost, ::1).",
+            file=sys.stderr,
+        )
+        return 2
+
     root_dir = args.root or os.getcwd()
     server = GraticuleWebServer(
         host=args.host,
@@ -518,6 +620,7 @@ def run_serve_cli(argv: List[str]) -> int:
         root_dir=root_dir,
         initial_files=args.files,
         require_token=not args.no_token,
+        idle_timeout=args.idle_timeout,
     )
 
     def _handle_stop(_signum, _frame):
@@ -532,13 +635,28 @@ def run_serve_cli(argv: List[str]) -> int:
     url = server.url(include_token=True)
     user = getpass.getuser()
     hostname = socket.gethostname()
-    print("Graticule Web server started.")
-    print(f"  Root directory : {server.root_dir}")
-    print(f"  Open URL       : {url}")
-    if server.host in ("127.0.0.1", "localhost"):
-        print(f"  SSH forwarding : ssh -L {server.port}:127.0.0.1:{server.port} {user}@{hostname}")
-    print("  Press Ctrl+C to stop.")
-    sys.stdout.flush()
+    if args.json_startup:
+        ready = {
+            "host": server.host,
+            "port": server.port,
+            "token": server.token,
+            "root_dir": server.root_lexical,
+            "pid": os.getpid(),
+            "url": url,
+        }
+        print("GRATICULE_READY " + json.dumps(ready, ensure_ascii=False), flush=True)
+    else:
+        print("Graticule Web server started.")
+        print(f"  Root directory : {server.root_lexical}")
+        print(f"  Open URL       : {url}")
+        if args.login_host:
+            print(f"  SSH forwarding : ssh -L {server.port}:{hostname}:{server.port} {user}@{args.login_host}")
+        elif server.host in ("127.0.0.1", "localhost"):
+            print(f"  SSH forwarding : ssh -L {server.port}:127.0.0.1:{server.port} {user}@{hostname}")
+        if server.idle_timeout > 0:
+            print(f"  Idle timeout   : {int(server.idle_timeout)}s")
+        print("  Press Ctrl+C to stop.")
+        sys.stdout.flush()
 
     if args.open_browser:
         try:

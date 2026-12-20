@@ -1,10 +1,14 @@
 import base64
 import json
+import os
+import subprocess
+import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 
-from graticule.web.server import GraticuleWebServer
+from graticule.web.server import GraticuleWebServer, run_serve_cli
 
 
 def _req(url, method="GET", data=None, headers=None):
@@ -108,5 +112,133 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         # Static assets served without external dependencies
         assert b"/api/render" in _req(f"{base}/static/app.js").read()
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
+
+        # Bootstrap exposes python & gs_bin for remote GUI parity
+        assert boot["result"]["python"]
+        assert "gs_bin" in boot["result"]
+
+        # parse_script endpoint
+        parsed_res = json.loads(
+            _req(
+                f"{base}/api/parse_script",
+                method="POST",
+                data={"script": script_res["result"]["script"], "fallback_config": res["resolved_config"]},
+                headers=tok_hdr,
+            ).read().decode("utf-8")
+        )
+        assert parsed_res["ok"] is True
+        assert parsed_res["result"]["config"]["projection"] == res["resolved_config"]["projection"]
+
+        # run_script endpoint runs in heavy pool and serves preview PNG
+        run_res = json.loads(
+            _req(
+                f"{base}/api/run_script",
+                method="POST",
+                data={"script": script_res["result"]["script"], "fallback_config": res["resolved_config"]},
+                headers=tok_hdr,
+            ).read().decode("utf-8")
+        )
+        assert run_res["ok"] is True, run_res.get("error")
+        assert run_res["result"]["image_url"]
+        custom_png = _req(f"{base}{run_res['result']['image_url']}", headers=tok_hdr).read()
+        assert custom_png[:8] == b"\x89PNG\r\n\x1a\n"
     finally:
         server.close()
+
+
+def test_web_server_symlink_inside_root_and_traversal_blocked(grids, tmp_path):
+    global_nc, _ = grids
+    root = tmp_path / "models_root"
+    external_dir = tmp_path / "external_share"
+    root.mkdir()
+    external_dir.mkdir()
+    linked_file = external_dir / "linked.nc"
+    linked_file.write_bytes(global_nc.read_bytes())
+    os.symlink(str(external_dir), str(root / "EXT_LINK"))
+
+    server = GraticuleWebServer(host="127.0.0.1", port=0, root_dir=str(root))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.port}"
+    tok_hdr = {"X-Graticule-Token": server.token}
+    try:
+        # Root lists symlink directory with logical path
+        listing = json.loads(_req(f"{base}/api/files", headers=tok_hdr).read().decode("utf-8"))
+        assert listing["ok"] is True
+        ext_entry = next(e for e in listing["result"]["entries"] if e["name"] == "EXT_LINK")
+        assert ext_entry["is_dir"] is True
+        assert ext_entry["path"] == str(root / "EXT_LINK")
+
+        # Browsing symlinked directory keeps parent inside logical root
+        sub = json.loads(_req(f"{base}/api/files?dir={urllib.request.quote(ext_entry['path'])}", headers=tok_hdr).read().decode("utf-8"))
+        assert sub["ok"] is True
+        assert sub["result"]["parent"] == str(root)
+        file_entry = next(e for e in sub["result"]["entries"] if e["name"] == "linked.nc")
+
+        # Opening dataset via symlink works and subsequent render using resolved file_path works
+        ds = json.loads(
+            _req(f"{base}/api/open_dataset", method="POST", data={"path": file_entry["path"]}, headers=tok_hdr).read().decode("utf-8")
+        )
+        assert ds["ok"] is True
+        resolved_path = ds["result"]["file_path"]
+        assert server.validate_path(resolved_path) == resolved_path
+
+        # Direct access to external_dir itself (without going through symlink) is still denied
+        try:
+            _req(f"{base}/api/files?dir={urllib.request.quote(str(external_dir))}", headers=tok_hdr)
+            raise AssertionError("Expected 403 for direct external directory")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+
+        # Traversal with .. out of symlink is denied
+        try:
+            _req(
+                f"{base}/api/open_dataset",
+                method="POST",
+                data={"path": str(root / "EXT_LINK" / ".." / ".." / "etc" / "passwd")},
+                headers=tok_hdr,
+            )
+            raise AssertionError("Expected 403 for traversal")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+    finally:
+        server.close()
+
+
+def test_web_server_cli_security_idle_and_json_startup(tmp_path):
+    # Non-loopback --no-token must be refused
+    rc = run_serve_cli(["--host", "0.0.0.0", "--port", "0", "--no-token", "--root", str(tmp_path)])
+    assert rc == 2
+
+    # --json-startup emits GRATICULE_READY JSON and --idle-timeout exits automatically
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.getcwd()
+    proc = subprocess.Popen(
+        [
+            sys.executable, "-B", "-m", "graticule", "serve",
+            "--host", "127.0.0.1",
+            "--port", "0",
+            "--root", str(tmp_path),
+            "--idle-timeout", "0.6",
+            "--json-startup",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        line = proc.stdout.readline().strip()
+        assert line.startswith("GRATICULE_READY "), line
+        payload = json.loads(line[len("GRATICULE_READY "):])
+        assert payload["port"] > 0
+        assert payload["token"]
+        assert payload["pid"] == proc.pid
+        t0 = time.monotonic()
+        proc.wait(timeout=5)
+        assert proc.returncode == 0
+        assert (time.monotonic() - t0) < 5.0
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=3)

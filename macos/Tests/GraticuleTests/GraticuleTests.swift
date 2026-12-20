@@ -825,6 +825,115 @@ final class GraticuleTests: XCTestCase {
     }
 
     @MainActor
+    func testSSHHostAndPathParsing() {
+        let shorthand = SSHTunnelManager.parseHostAndPath("sgg:~/Workspace/data/models", rootPath: "")
+        XCTAssertEqual(shorthand.host, "sgg")
+        XCTAssertEqual(shorthand.root, "~/Workspace/data/models")
+
+        let explicit = SSHTunnelManager.parseHostAndPath("user@hpc", rootPath: "/data/grids")
+        XCTAssertEqual(explicit.host, "user@hpc")
+        XCTAssertEqual(explicit.root, "/data/grids")
+
+        let fallback = SSHTunnelManager.parseHostAndPath("myhost", rootPath: "")
+        XCTAssertEqual(fallback.host, "myhost")
+        XCTAssertEqual(fallback.root, "~")
+
+        XCTAssertEqual(SSHTunnelManager.remotePathExpr("~/data/my models"), "\"$HOME/data/my models\"")
+        XCTAssertEqual(SSHTunnelManager.remotePathExpr("/abs/path"), "'/abs/path'")
+    }
+
+    func testRemoteHTTPRPCClientIntegration() async throws {
+        func findRepoRoot(startingAt start: URL) -> URL? {
+            var dir = start.standardizedFileURL
+            for _ in 0..<8 {
+                if FileManager.default.fileExists(atPath: dir.appendingPathComponent("graticule/__init__.py").path) {
+                    return dir
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent == dir { break }
+                dir = parent
+            }
+            return nil
+        }
+        guard let repoRoot = findRepoRoot(startingAt: URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+            ?? findRepoRoot(startingAt: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)) else {
+            XCTFail("Could not locate graticule repo root from \(#filePath) or \(FileManager.default.currentDirectoryPath)")
+            return
+        }
+        let python = "/Users/ztjiang/micromamba/envs/dev/bin/python"
+        guard FileManager.default.isExecutableFile(atPath: python) else {
+            throw XCTSkip("Dev Python not available")
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graticule_swift_remote_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let server = Process()
+        server.executableURL = URL(fileURLWithPath: python)
+        server.arguments = [
+            "-B", "-m", "graticule", "serve",
+            "--host", "127.0.0.1",
+            "--port", "0",
+            "--idle-timeout", "30",
+            "--root", tempDir.path,
+            "--json-startup"
+        ]
+        var env = ProcessInfo.processInfo.environment
+        env["PYTHONPATH"] = repoRoot.path
+        env["PYTHONUNBUFFERED"] = "1"
+        server.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        server.standardOutput = outPipe
+        server.standardError = errPipe
+        try server.run()
+        try? outPipe.fileHandleForWriting.close()
+        try? errPipe.fileHandleForWriting.close()
+        defer {
+            if server.isRunning { server.terminate() }
+            server.waitUntilExit()
+        }
+
+        var lineData = Data()
+        while let byte = try outPipe.fileHandleForReading.read(upToCount: 1), !byte.isEmpty {
+            if byte[0] == 0x0A { break }
+            lineData.append(byte)
+        }
+        let line = String(decoding: lineData, as: UTF8.self)
+        let errText = line.hasPrefix("GRATICULE_READY ")
+            ? ""
+            : String(decoding: errPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        XCTAssertTrue(line.hasPrefix("GRATICULE_READY "), "Unexpected startup line: \(line)\nstderr: \(errText)")
+        let jsonData = Data(line.dropFirst("GRATICULE_READY ".count).utf8)
+        let obj = try XCTUnwrap(JSONSerialization.jsonObject(with: jsonData) as? [String: Any])
+        let port = try XCTUnwrap(obj["port"] as? Int)
+        let token = obj["token"] as? String
+        let baseURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)"))
+
+        let rpc = RPCClient()
+        let config = RemoteConnectionConfig(
+            baseURL: baseURL,
+            token: token,
+            label: "test-remote",
+            rootDir: tempDir.path,
+            webURL: baseURL,
+            isSSHManaged: false,
+            sshHost: nil,
+            remotePID: nil
+        )
+        await rpc.configureRemote(config)
+        let info = try await rpc.ping()
+        XCTAssertFalse(info.gmtVersion.isEmpty)
+        XCTAssertEqual(info.gmtBin, "remote")
+        let listing = try await rpc.listRemoteDirectory(path: nil)
+        XCTAssertEqual(listing.dir, tempDir.path)
+        await rpc.clearRemote()
+    }
+
+    @MainActor
     private func findView<T: NSView>(_ type: T.Type, in view: NSView, matching: (T) -> Bool = { _ in true }) -> T? {
         if let result = view as? T, matching(result) { return result }
         for child in view.subviews {

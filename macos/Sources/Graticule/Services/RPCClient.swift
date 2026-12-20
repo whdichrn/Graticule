@@ -97,11 +97,25 @@ private struct AnyDecodableValue: Decodable {
 }
 
 actor RPCClient {
+    private enum Mode {
+        case local
+        case remote(RemoteConnectionConfig)
+    }
+
+    private var mode: Mode = .local
     private var process: Process?
     private var stdinPipe: Pipe?
     private let terminationLock = NSLock()
     private nonisolated(unsafe) var liveProcess: Process?
     private nonisolated(unsafe) var liveStdinPipe: Pipe?
+    private nonisolated(unsafe) var liveRemotePreviewDir: URL?
+    private var remotePreviewDir: URL?
+    private let urlSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 300
+        cfg.timeoutIntervalForResource = 300
+        return URLSession(configuration: cfg)
+    }()
     private var stdoutTask: Task<Void, Never>?
     private var stderrTask: Task<Void, Never>?
     private var nextID: Int = 1
@@ -113,13 +127,18 @@ actor RPCClient {
         terminationLock.lock()
         let proc = liveProcess
         let pipe = liveStdinPipe
+        let previewDir = liveRemotePreviewDir
         liveProcess = nil
         liveStdinPipe = nil
+        liveRemotePreviewDir = nil
         terminationLock.unlock()
 
         try? pipe?.fileHandleForWriting.close()
         if let proc, proc.isRunning {
             proc.terminate()
+        }
+        if let previewDir {
+            try? FileManager.default.removeItem(at: previewDir)
         }
     }
 
@@ -128,6 +147,36 @@ actor RPCClient {
         liveProcess = process
         liveStdinPipe = stdinPipe
         terminationLock.unlock()
+    }
+
+    private func setLiveRemotePreviewDir(_ dir: URL?) {
+        terminationLock.lock()
+        liveRemotePreviewDir = dir
+        terminationLock.unlock()
+    }
+
+    func configureRemote(_ config: RemoteConnectionConfig) async {
+        await shutdown()
+        cleanupRemotePreviews()
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("graticule_remote_previews_\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        remotePreviewDir = dir
+        setLiveRemotePreviewDir(dir)
+        mode = .remote(config)
+    }
+
+    func clearRemote() {
+        mode = .local
+        cleanupRemotePreviews()
+    }
+
+    private func cleanupRemotePreviews() {
+        if let dir = remotePreviewDir {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        remotePreviewDir = nil
+        setLiveRemotePreviewDir(nil)
     }
 
     func configure(pythonPath: String?, gmtPath: String?, sourceRoot: String?) {
@@ -347,12 +396,157 @@ actor RPCClient {
         return dict
     }
 
+    private func httpRequest(
+        httpMethod: String,
+        path: String,
+        query: [URLQueryItem] = [],
+        jsonBody: [String: Any]? = nil,
+        config: RemoteConnectionConfig
+    ) async throws -> (Data, HTTPURLResponse) {
+        guard let url = config.authorizedURL(path: path, query: query) else {
+            throw RPCError.invalidResponse("Invalid remote URL for \(path)")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = httpMethod
+        if let token = config.token, !token.isEmpty {
+            request.setValue(token, forHTTPHeaderField: "X-Graticule-Token")
+        }
+        if let jsonBody {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: jsonBody, options: [])
+        }
+        let (data, response) = try await urlSession.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw RPCError.invalidResponse("Non-HTTP response for \(path)")
+        }
+        return (data, http)
+    }
+
+    private func unwrapEnvelope(_ data: Data, status: Int, path: String) throws -> Data {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            if !(200...299).contains(status) {
+                throw RPCError.serverError("HTTP \(status) on \(path)")
+            }
+            throw RPCError.invalidResponse("Expected JSON object on \(path)")
+        }
+        let ok = (obj["ok"] as? Bool) ?? false
+        if !ok || !(200...299).contains(status) {
+            let msg = (obj["error"] as? String) ?? "HTTP \(status) on \(path)"
+            throw RPCError.serverError(msg)
+        }
+        let resultObj = obj["result"] ?? [String: Any]()
+        return try JSONSerialization.data(withJSONObject: resultObj, options: [])
+    }
+
+    private func remoteGetJSON<Response: Decodable>(
+        path: String,
+        query: [URLQueryItem] = [],
+        config: RemoteConnectionConfig,
+        as type: Response.Type = Response.self
+    ) async throws -> Response {
+        let (data, http) = try await httpRequest(httpMethod: "GET", path: path, query: query, config: config)
+        let payload = try unwrapEnvelope(data, status: http.statusCode, path: path)
+        do {
+            return try JSONDecoder().decode(Response.self, from: payload)
+        } catch {
+            throw RPCError.invalidResponse("\(path): \(error.localizedDescription)")
+        }
+    }
+
+    private func remotePostRaw(
+        path: String,
+        params: [String: Any],
+        config: RemoteConnectionConfig
+    ) async throws -> Data {
+        let (data, http) = try await httpRequest(httpMethod: "POST", path: path, jsonBody: params, config: config)
+        return try unwrapEnvelope(data, status: http.statusCode, path: path)
+    }
+
+    private func remotePostJSON<Response: Decodable>(
+        path: String,
+        params: [String: Any],
+        config: RemoteConnectionConfig,
+        as type: Response.Type = Response.self
+    ) async throws -> Response {
+        let payload = try await remotePostRaw(path: path, params: params, config: config)
+        do {
+            return try JSONDecoder().decode(Response.self, from: payload)
+        } catch {
+            throw RPCError.invalidResponse("\(path): \(error.localizedDescription)")
+        }
+    }
+
+    private func downloadRemotePreview(
+        imageURLPath: String,
+        previewID: String,
+        config: RemoteConnectionConfig
+    ) async throws -> String {
+        let (data, http) = try await httpRequest(httpMethod: "GET", path: imageURLPath, config: config)
+        guard (200...299).contains(http.statusCode) else {
+            throw RPCError.serverError("Failed to download preview (HTTP \(http.statusCode))")
+        }
+        let dir: URL
+        if let existing = remotePreviewDir {
+            dir = existing
+        } else {
+            let created = FileManager.default.temporaryDirectory
+                .appendingPathComponent("graticule_remote_previews_\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: created, withIntermediateDirectories: true)
+            remotePreviewDir = created
+            setLiveRemotePreviewDir(created)
+            dir = created
+        }
+        let safeID = previewID.replacingOccurrences(of: "/", with: "_")
+        let dest = dir.appendingPathComponent("\(safeID).png")
+        try data.write(to: dest, options: .atomic)
+        return dest.path
+    }
+
+    func listRemoteDirectory(path: String? = nil) async throws -> RemoteDirectoryListing {
+        guard case .remote(let config) = mode else {
+            throw RPCError.serverError("Not connected to a remote server.")
+        }
+        var query: [URLQueryItem] = []
+        if let path, !path.isEmpty {
+            query.append(URLQueryItem(name: "dir", value: path))
+        }
+        return try await remoteGetJSON(path: "/api/files", query: query, config: config)
+    }
+
     func ping() async throws -> ServerInfo {
-        try await call(method: "ping")
+        if case .remote(let config) = mode {
+            struct BootstrapDTO: Decodable {
+                let version: String
+                let gmtVersion: String
+                let gsAvailable: Bool
+                let gsBin: String?
+                let python: String?
+
+                enum CodingKeys: String, CodingKey {
+                    case version
+                    case gmtVersion = "gmt_version"
+                    case gsAvailable = "gs_available"
+                    case gsBin = "gs_bin"
+                    case python
+                }
+            }
+            let boot: BootstrapDTO = try await remoteGetJSON(path: "/api/bootstrap", config: config)
+            return ServerInfo(
+                version: boot.version,
+                gmtVersion: boot.gmtVersion,
+                gmtBin: "remote",
+                gsBin: boot.gsBin ?? (boot.gsAvailable ? "gs" : nil),
+                python: boot.python ?? "remote"
+            )
+        }
+        return try await call(method: "ping")
     }
 
     func openDataset(path: String) async throws -> DatasetMeta {
-        try await call(method: "open_dataset", params: ["path": path])
+        if case .remote(let config) = mode {
+            return try await remotePostJSON(path: "/api/open_dataset", params: ["path": path], config: config)
+        }
+        return try await call(method: "open_dataset", params: ["path": path])
     }
 
     func recommendProjections(
@@ -374,6 +568,10 @@ actor RPCClient {
         if let region {
             params["region"] = region
         }
+        if case .remote(let config) = mode {
+            let wrapped: Wrapper = try await remotePostJSON(path: "/api/recommend_projections", params: params, config: config)
+            return wrapped.projections
+        }
         let wrapped: Wrapper = try await call(method: "recommend_projections", params: params)
         return wrapped.projections
     }
@@ -385,6 +583,79 @@ actor RPCClient {
         includeHover: Bool = true,
         canvasPixels: [Int]? = nil
     ) async throws -> RenderResult {
+        if case .remote(let remoteCfg) = mode {
+            if isExport, let outputPath {
+                let url = URL(fileURLWithPath: outputPath)
+                let ext = url.pathExtension.isEmpty ? "png" : url.pathExtension.lowercased()
+                let params: [String: Any] = [
+                    "config": try Self.encodeToDict(config),
+                    "format": ext,
+                    "filename": url.lastPathComponent
+                ]
+                let (data, http) = try await httpRequest(httpMethod: "POST", path: "/api/export", jsonBody: params, config: remoteCfg)
+                guard (200...299).contains(http.statusCode) else {
+                    if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let msg = obj["error"] as? String {
+                        throw RPCError.serverError(msg)
+                    }
+                    throw RPCError.serverError("Remote export failed (HTTP \(http.statusCode))")
+                }
+                try data.write(to: url, options: .atomic)
+                return RenderResult(
+                    imagePath: outputPath,
+                    resolvedConfig: config,
+                    mapBbox: nil,
+                    dimsCm: nil,
+                    hoverGridSize: 0,
+                    hoverB64: nil,
+                    elapsedSec: 0
+                )
+            }
+
+            var params: [String: Any] = [
+                "config": try Self.encodeToDict(config),
+                "include_hover": includeHover
+            ]
+            if let canvasPixels { params["canvas_pixels"] = canvasPixels }
+            let raw = try await remotePostRaw(path: "/api/render", params: params, config: remoteCfg)
+            struct RemoteRenderDTO: Decodable {
+                let previewId: String
+                let imageUrl: String
+                let resolvedConfig: PlotConfig
+                let mapBbox: [Double]?
+                let dimsCm: [Double]?
+                let hoverGridSize: Int
+                let hoverB64: String?
+                let elapsedSec: Double
+
+                enum CodingKeys: String, CodingKey {
+                    case previewId = "preview_id"
+                    case imageUrl = "image_url"
+                    case resolvedConfig = "resolved_config"
+                    case mapBbox = "map_bbox"
+                    case dimsCm = "dims_cm"
+                    case hoverGridSize = "hover_grid_size"
+                    case hoverB64 = "hover_b64"
+                    case elapsedSec = "elapsed_sec"
+                }
+            }
+            let dto = try JSONDecoder().decode(RemoteRenderDTO.self, from: raw)
+            let localPath = try await downloadRemotePreview(
+                imageURLPath: dto.imageUrl,
+                previewID: dto.previewId,
+                config: remoteCfg
+            )
+            return RenderResult(
+                imagePath: localPath,
+                resolvedConfig: dto.resolvedConfig,
+                mapBbox: dto.mapBbox,
+                dimsCm: dto.dimsCm,
+                hoverGridSize: dto.hoverGridSize,
+                hoverB64: dto.hoverB64,
+                elapsedSec: dto.elapsedSec
+            )
+        }
+
         var params: [String: Any] = [
             "config": try Self.encodeToDict(config),
             "is_export": isExport,
@@ -399,12 +670,17 @@ actor RPCClient {
 
     func sampleValue(at point: HoverPosition, config: PlotConfig) async throws -> Double? {
         struct Sample: Decodable { let value: Double? }
-        let sample: Sample = try await call(method: "sample_value", params: [
+        let params: [String: Any] = [
             "grid_spec": config.gridSpec,
             "is_geographic": config.isGeographic,
             "x": point.lon, "y": point.lat,
             "tolerance": [point.toleranceX, point.toleranceY]
-        ])
+        ]
+        if case .remote(let remoteCfg) = mode {
+            let sample: Sample = try await remotePostJSON(path: "/api/sample_value", params: params, config: remoteCfg)
+            return sample.value
+        }
+        let sample: Sample = try await call(method: "sample_value", params: params)
         return sample.value
     }
 
@@ -421,19 +697,21 @@ actor RPCClient {
         struct Wrapper: Decodable {
             let region: [Double]?
         }
-        let wrapped: Wrapper = try await call(
-            method: "selection_region",
-            params: [
-                "u0": u0,
-                "v0": v0,
-                "u1": u1,
-                "v1": v1,
-                "region": region,
-                "projection": projection,
-                "dims_cm": dimsCm,
-                "gmt_conf": gmtConf
-            ]
-        )
+        let params: [String: Any] = [
+            "u0": u0,
+            "v0": v0,
+            "u1": u1,
+            "v1": v1,
+            "region": region,
+            "projection": projection,
+            "dims_cm": dimsCm,
+            "gmt_conf": gmtConf
+        ]
+        if case .remote(let remoteCfg) = mode {
+            let wrapped: Wrapper = try await remotePostJSON(path: "/api/selection_region", params: params, config: remoteCfg)
+            return wrapped.region
+        }
+        let wrapped: Wrapper = try await call(method: "selection_region", params: params)
         return wrapped.region
     }
 
@@ -441,13 +719,15 @@ actor RPCClient {
         struct Wrapper: Decodable {
             let script: String
         }
-        let wrapped: Wrapper = try await call(
-            method: "generate_script",
-            params: [
-                "config": try Self.encodeToDict(config),
-                "output_filename": outputFilename
-            ]
-        )
+        let params: [String: Any] = [
+            "config": try Self.encodeToDict(config),
+            "output_filename": outputFilename
+        ]
+        if case .remote(let remoteCfg) = mode {
+            let wrapped: Wrapper = try await remotePostJSON(path: "/api/generate_script", params: params, config: remoteCfg)
+            return wrapped.script
+        }
+        let wrapped: Wrapper = try await call(method: "generate_script", params: params)
         return wrapped.script
     }
 
@@ -455,28 +735,59 @@ actor RPCClient {
         struct Wrapper: Decodable {
             let config: PlotConfig
         }
-        let wrapped: Wrapper = try await call(
-            method: "parse_script",
-            params: [
-                "script": script,
-                "fallback_config": try Self.encodeToDict(fallback)
-            ]
-        )
+        let params: [String: Any] = [
+            "script": script,
+            "fallback_config": try Self.encodeToDict(fallback)
+        ]
+        if case .remote(let remoteCfg) = mode {
+            let wrapped: Wrapper = try await remotePostJSON(path: "/api/parse_script", params: params, config: remoteCfg)
+            return wrapped.config
+        }
+        let wrapped: Wrapper = try await call(method: "parse_script", params: params)
         return wrapped.config
     }
 
     func runScript(_ script: String, fallback: PlotConfig) async throws -> ScriptRunResult {
-        try await call(
-            method: "run_script",
-            params: [
-                "script": script,
-                "fallback_config": try Self.encodeToDict(fallback)
-            ]
-        )
+        let params: [String: Any] = [
+            "script": script,
+            "fallback_config": try Self.encodeToDict(fallback)
+        ]
+        if case .remote(let remoteCfg) = mode {
+            struct RemoteScriptDTO: Decodable {
+                let previewId: String?
+                let imageUrl: String?
+                let parsedConfig: PlotConfig?
+                let stdout: String
+                let stderr: String
+
+                enum CodingKeys: String, CodingKey {
+                    case previewId = "preview_id"
+                    case imageUrl = "image_url"
+                    case parsedConfig = "parsed_config"
+                    case stdout
+                    case stderr
+                }
+            }
+            let dto: RemoteScriptDTO = try await remotePostJSON(path: "/api/run_script", params: params, config: remoteCfg)
+            var localImage: String?
+            if let imageUrl = dto.imageUrl, let previewId = dto.previewId {
+                localImage = try await downloadRemotePreview(imageURLPath: imageUrl, previewID: previewId, config: remoteCfg)
+            }
+            return ScriptRunResult(
+                imagePath: localImage,
+                parsedConfig: dto.parsedConfig,
+                stdout: dto.stdout,
+                stderr: dto.stderr
+            )
+        }
+        return try await call(method: "run_script", params: params)
     }
 
     func cnBorderStatus(explicitDir: String = "") async throws -> CNBorderStatus {
-        try await call(method: "cn_border_status", params: ["cn_border_dir": explicitDir])
+        if case .remote(let remoteCfg) = mode {
+            return try await remotePostJSON(path: "/api/cn_border_status", params: ["cn_border_dir": explicitDir], config: remoteCfg)
+        }
+        return try await call(method: "cn_border_status", params: ["cn_border_dir": explicitDir])
     }
 
     func installCNBorder(destDir: String? = nil, zipPath: String? = nil) async throws -> CNBorderStatus {
@@ -486,6 +797,9 @@ actor RPCClient {
         }
         if let zipPath, !zipPath.isEmpty {
             params["zip_path"] = zipPath
+        }
+        if case .remote(let remoteCfg) = mode {
+            return try await remotePostJSON(path: "/api/install_cn_border", params: params, config: remoteCfg)
         }
         return try await call(method: "install_cn_border", params: params)
     }
