@@ -81,6 +81,22 @@ enum DatasetOpenBehavior: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+enum RemoteCloseBehavior: String, CaseIterable, Identifiable, Sendable {
+    case ask
+    case stopBackend
+    case keepBackend
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .ask: return "Ask each time"
+        case .stopBackend: return "Stop backend"
+        case .keepBackend: return "Keep backend running"
+        }
+    }
+}
+
 @MainActor
 final class BackendEnvironment: ObservableObject {
     static let shared = BackendEnvironment()
@@ -93,6 +109,7 @@ final class BackendEnvironment: ObservableObject {
         static let enableCNBorders = "Graticule.enableCNBorders"
         static let boxSelectOpensNewWorkspace = "Graticule.boxSelectOpensNewTab"
         static let datasetOpenBehavior = "Graticule.datasetOpenBehavior"
+        static let remoteCloseBehavior = "Graticule.remoteCloseBehavior"
         static let defaultPreviewLOD = "Graticule.defaultPreviewLOD"
         static let defaultPreviewDPI = "Graticule.defaultPreviewDPI"
     }
@@ -118,6 +135,9 @@ final class BackendEnvironment: ObservableObject {
     @Published var datasetOpenBehavior: DatasetOpenBehavior {
         didSet { UserDefaults.standard.set(datasetOpenBehavior.rawValue, forKey: Keys.datasetOpenBehavior) }
     }
+    @Published var remoteCloseBehavior: RemoteCloseBehavior {
+        didSet { UserDefaults.standard.set(remoteCloseBehavior.rawValue, forKey: Keys.remoteCloseBehavior) }
+    }
     @Published var defaultPreviewLOD: Bool {
         didSet { UserDefaults.standard.set(defaultPreviewLOD, forKey: Keys.defaultPreviewLOD) }
     }
@@ -135,6 +155,8 @@ final class BackendEnvironment: ObservableObject {
         self.boxSelectOpensNewWorkspace = defaults.object(forKey: Keys.boxSelectOpensNewWorkspace) as? Bool ?? false
         let behaviorRaw = defaults.string(forKey: Keys.datasetOpenBehavior) ?? ""
         self.datasetOpenBehavior = DatasetOpenBehavior(rawValue: behaviorRaw) ?? .smart
+        let closeRaw = defaults.string(forKey: Keys.remoteCloseBehavior) ?? ""
+        self.remoteCloseBehavior = RemoteCloseBehavior(rawValue: closeRaw) ?? .ask
         self.defaultPreviewLOD = defaults.object(forKey: Keys.defaultPreviewLOD) as? Bool ?? true
         let dpi = defaults.integer(forKey: Keys.defaultPreviewDPI)
         self.defaultPreviewDPI = dpi > 0 ? dpi : 200

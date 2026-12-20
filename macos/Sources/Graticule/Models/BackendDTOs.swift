@@ -504,6 +504,7 @@ struct RenderResult: Codable, Sendable, Equatable {
     let hoverGridSize: Int
     let hoverB64: String?
     let elapsedSec: Double
+    let executedOn: String?
 
     enum CodingKeys: String, CodingKey {
         case imagePath = "image_path"
@@ -513,6 +514,7 @@ struct RenderResult: Codable, Sendable, Equatable {
         case hoverGridSize = "hover_grid_size"
         case hoverB64 = "hover_b64"
         case elapsedSec = "elapsed_sec"
+        case executedOn = "executed_on"
     }
 }
 

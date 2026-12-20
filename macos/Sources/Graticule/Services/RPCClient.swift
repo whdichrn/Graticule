@@ -541,7 +541,8 @@ actor RPCClient {
                 dimsCm: nil,
                 hoverGridSize: 0,
                 hoverB64: nil,
-                elapsedSec: 0
+                elapsedSec: 0,
+                executedOn: nil
             )
         }
 
@@ -560,6 +561,7 @@ actor RPCClient {
             let hoverGridSize: Int
             let hoverB64: String?
             let elapsedSec: Double
+            let executedOn: String?
 
             enum CodingKeys: String, CodingKey {
                 case previewId = "preview_id"
@@ -570,6 +572,7 @@ actor RPCClient {
                 case hoverGridSize = "hover_grid_size"
                 case hoverB64 = "hover_b64"
                 case elapsedSec = "elapsed_sec"
+                case executedOn = "executed_on"
             }
         }
         let dto = try JSONDecoder().decode(RenderDTO.self, from: raw)
@@ -585,7 +588,8 @@ actor RPCClient {
             dimsCm: dto.dimsCm,
             hoverGridSize: dto.hoverGridSize,
             hoverB64: dto.hoverB64,
-            elapsedSec: dto.elapsedSec
+            elapsedSec: dto.elapsedSec,
+            executedOn: dto.executedOn
         )
     }
 
@@ -699,6 +703,20 @@ actor RPCClient {
             params["zip_path"] = zipPath
         }
         return try await postJSON(path: "/api/install_cn_border", params: params)
+    }
+
+    func requestShutdown() async {
+        guard case .remote(let cfg) = mode else { return }
+        guard let url = cfg.authorizedURL(path: "/api/shutdown") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 2.0
+        if let token = cfg.token, !token.isEmpty {
+            req.setValue(token, forHTTPHeaderField: "X-Graticule-Token")
+        }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = Data("{}".utf8)
+        _ = try? await urlSession.data(for: req)
     }
 
     func shutdown() async {

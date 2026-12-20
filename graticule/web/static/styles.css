@@ -217,21 +217,48 @@ body.resizing-row { cursor: row-resize !important; user-select: none; }
 .icon-btn.active { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 
 .file-browser { height: var(--browser-h); min-height: 80px; display: flex; flex-direction: column; padding: 0 0 2px; gap: 4px; }
-.browser-nav { display: flex; align-items: center; gap: 6px; padding: 0 8px; flex-shrink: 0; }
-.dir-path { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
-.file-list { flex: 1; min-height: 0; overflow-y: auto; }
+.browser-nav { display: flex; align-items: center; gap: 6px; padding: 0 8px; flex-shrink: 0; min-width: 0; }
+.dir-breadcrumbs {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  overflow-x: auto;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  scrollbar-width: none;
+}
+.dir-breadcrumbs::-webkit-scrollbar { display: none; }
+.crumb-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  padding: 1px 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.crumb-btn:hover:not(:disabled) { background: var(--surface-alt); color: var(--text); }
+.crumb-btn:disabled { color: var(--text); font-weight: 600; cursor: default; }
+.crumb-sep { font-size: 10px; opacity: 0.5; }
+.file-list { flex: 1; min-height: 0; overflow-y: auto; padding: 2px 6px 6px; }
 .file-item {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 4px 10px;
-  font-size: 12px;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12.5px;
   cursor: pointer;
-  border-radius: 5px;
-  margin: 0 4px;
+  border-radius: 6px;
 }
 .file-item:hover { background: var(--surface-alt); }
-.file-item .meta { font-size: 10px; color: var(--muted); margin-left: 6px; flex-shrink: 0; }
+.file-item .file-icon { width: 14px; text-align: center; flex-shrink: 0; font-size: 12px; color: var(--muted); }
+.file-item .file-icon.dir { color: var(--accent); }
+.file-item .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-item .meta { font-size: 10.5px; color: var(--muted); font-family: var(--mono); margin-left: 6px; flex-shrink: 0; }
 
 .sidebar-filter { padding: 2px 8px 4px; flex-shrink: 0; }
 .sidebar-filter input, .inspector input[type="text"], .inspector input[type="number"], .inspector select, .modal input[type="search"] {
@@ -248,15 +275,15 @@ body.resizing-row { cursor: row-resize !important; user-select: none; }
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px 6px 3px 2px;
+  gap: 5px;
+  padding: 0 8px 0 2px;
   border-radius: 6px;
   cursor: pointer;
   user-select: none;
   font-size: 12.5px;
-  min-height: 26px;
+  height: 26px;
 }
-.tree-row.alt { background: color-mix(in srgb, var(--text) 3.5%, transparent); }
+.tree-row:hover { background: var(--surface-alt); }
 .tree-row.group { color: var(--muted); font-size: 11.5px; font-weight: 600; }
 .tree-row.dataset { font-weight: 600; }
 .tree-row.selected { background: var(--accent) !important; color: var(--accent-text) !important; }
@@ -278,10 +305,10 @@ body.resizing-row { cursor: row-resize !important; user-select: none; }
 }
 .tree-chevron:hover { background: color-mix(in srgb, var(--text) 10%, transparent); color: var(--text); }
 .tree-chevron-spacer { width: 20px; height: 22px; flex-shrink: 0; }
-.tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+.tree-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0; }
 .tree-plotted-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex-shrink: 0; }
 .tree-row.selected .tree-plotted-dot { background: #fff; }
-.tree-detail { margin-left: auto; font-size: 10.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; padding-left: 6px; flex-shrink: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; }
+.tree-detail { margin-left: auto; font-size: 10.5px; color: var(--muted); font-family: var(--mono); white-space: nowrap; padding-left: 8px; flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 
 .sidebar-footer {
   border-top: 1px solid var(--border);

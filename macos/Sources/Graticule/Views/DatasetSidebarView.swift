@@ -198,6 +198,7 @@ private final class SidebarOutlineCellView: NSTableCellView {
     private let titleField = NSTextField(labelWithString: "")
     private let plottedDotView = NSView()
     private let detailField = NSTextField(labelWithString: "")
+    private var detailMaxWidthConstraint: NSLayoutConstraint!
 
     private var isGroup = false
     private var isDataset = false
@@ -248,6 +249,8 @@ private final class SidebarOutlineCellView: NSTableCellView {
         addSubview(plottedDotView)
         addSubview(detailField)
 
+        detailMaxWidthConstraint = detailField.widthAnchor.constraint(lessThanOrEqualToConstant: 115)
+
         NSLayoutConstraint.activate([
             iconImageView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
             iconImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -292,10 +295,19 @@ private final class SidebarOutlineCellView: NSTableCellView {
         titleField.stringValue = title
         if isGroup {
             titleField.font = .systemFont(ofSize: 11.5, weight: .medium)
+            titleField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            detailField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            detailMaxWidthConstraint.isActive = false
         } else if isDataset {
             titleField.font = .systemFont(ofSize: 13, weight: .medium)
+            titleField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            detailField.setContentCompressionResistancePriority(.required, for: .horizontal)
+            detailMaxWidthConstraint.isActive = false
         } else {
             titleField.font = .systemFont(ofSize: 13, weight: isPlotted ? .semibold : .regular)
+            titleField.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+            detailField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            detailMaxWidthConstraint.isActive = true
         }
 
         detailField.stringValue = detail
@@ -497,6 +509,15 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                     let groups = Dictionary(grouping: variables, by: \.groupPath)
                     for path in groups.keys.sorted() {
                         guard let members = groups[path] else { continue }
+                        // Flatten root plottable variables directly under the dataset node.
+                        if isPlottable && path.isEmpty {
+                            for variable in members {
+                                let vID = "var:\(dataset.filePath)::\(variable.name)"
+                                seenIDs.insert(vID)
+                                dsChildren.append(cachedNode(id: vID, kind: .variable(dataset: dataset, variable: variable)))
+                            }
+                            continue
+                        }
                         let id = "grp:\(isPlottable):\(dataset.filePath)::\(path)"
                         seenIDs.insert(id)
                         let category = isPlottable ? "Plottable Variables" : "Coordinates & Other"
@@ -633,7 +654,7 @@ private struct NativeDatasetOutlineView: NSViewRepresentable {
                 cell.configure(
                     symbolName: "doc.text",
                     title: dataset.fileName,
-                    detail: "\(dataset.variables.count) vars",
+                    detail: "\(dataset.variables.count) var\(dataset.variables.count == 1 ? "" : "s")",
                     isGroup: false,
                     isDataset: true,
                     isPlotable: false,

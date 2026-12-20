@@ -120,6 +120,7 @@ struct SidebarFileBrowserView: View {
     @State private var showFilter = false
     @State private var isLoading = false
     @State private var errorMessage: String?
+    @State private var hoveredID: String?
 
     private var filteredEntries: [RemoteFileEntry] {
         let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -134,6 +135,18 @@ struct SidebarFileBrowserView: View {
     var body: some View {
         VStack(spacing: 0) {
             SidebarSectionHeader(title: "Files", isExpanded: $isExpanded) {
+                if workspace.remoteConnection == nil {
+                    Button {
+                        workspace.chooseLocalRootFolder()
+                    } label: {
+                        Image(systemName: "folder")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Change folder")
+                }
+
                 Button {
                     withAnimation(.easeInOut(duration: 0.12)) {
                         showFilter.toggle()
@@ -285,9 +298,10 @@ struct SidebarFileBrowserView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(filteredEntries.enumerated()), id: \.element.id) { idx, entry in
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(filteredEntries) { entry in
                         let isLoaded = !entry.isDir && loadedPaths.contains(entry.path)
+                        let isHovered = hoveredID == entry.id
                         Button {
                             if entry.isDir {
                                 Task { await load(dir: entry.path) }
@@ -297,31 +311,38 @@ struct SidebarFileBrowserView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: entry.isDir ? "folder.fill" : (isLoaded ? "checkmark.circle.fill" : "doc.text"))
-                                    .font(.caption2)
+                                    .font(.system(size: 12.5))
                                     .foregroundStyle(entry.isDir ? Color.accentColor : (isLoaded ? .green : .secondary))
-                                    .frame(width: 13)
+                                    .frame(width: 15)
                                 Text(entry.name)
-                                    .font(.subheadline)
+                                    .font(.system(size: 13))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                    .layoutPriority(1)
-                                Spacer(minLength: 6)
+                                Spacer(minLength: 8)
                                 if !entry.isDir {
                                     Text(ByteCountFormatter.string(fromByteCount: entry.size, countStyle: .file))
                                         .font(.system(size: 10.5).monospacedDigit())
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
+                                        .fixedSize()
                                 }
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, 8)
+                            .frame(height: 26)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(idx % 2 == 1 ? Color.primary.opacity(0.03) : Color.clear)
+                            .background(
+                                isHovered ? Color.primary.opacity(0.08) : Color.clear,
+                                in: RoundedRectangle(cornerRadius: 6)
+                            )
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .onHover { inside in
+                            hoveredID = inside ? entry.id : (hoveredID == entry.id ? nil : hoveredID)
+                        }
                     }
                 }
+                .padding(.horizontal, 8)
                 .padding(.vertical, 2)
             }
         }

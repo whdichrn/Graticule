@@ -135,7 +135,8 @@ struct ScriptEditorSheet: View {
                     dimsCm: nil,
                     hoverGridSize: 0,
                     hoverB64: nil,
-                    elapsedSec: 0
+                    elapsedSec: 0,
+                    executedOn: nil
                 )
                 session.invalidatePreview()
                 session.applyRenderResult(render, styleSignature: effective.styleSignature, customMessage: "Executed custom GMT script")

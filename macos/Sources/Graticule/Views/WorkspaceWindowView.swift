@@ -393,12 +393,14 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
 
     func updateNSView(_ view: WindowObserver, context: Context) {}
 
-    final class WindowObserver: NSView {
+    final class WindowObserver: NSView, NSWindowDelegate {
         private let workspace: WorkspaceManager
         private let session: PlotSession
         private weak var observedWindow: NSWindow?
+        nonisolated(unsafe) private weak var originalDelegate: NSWindowDelegate?
         private let toolbarPreference: WorkspaceToolbarPreference
         private var toolbarObservation: NSKeyValueObservation?
+        private var isBypassingClosePrompt = false
 
         init(workspace: WorkspaceManager, session: PlotSession, toolbarPreference: WorkspaceToolbarPreference) {
             self.workspace = workspace
@@ -418,6 +420,10 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
                 window.toolbarStyle = .expanded
             }
             session.window = window
+            if window.delegate !== self {
+                originalDelegate = window.delegate
+                window.delegate = self
+            }
             // Option B: strictly scope native tab groups to the owning backend workspace.
             window.tabbingIdentifier = workspace.tabbingIdentifier
             window.tabbingMode = WorkspaceDestination.preferred == .tab ? .preferred : .disallowed
@@ -431,6 +437,57 @@ private struct WorkspaceWindowBridge: NSViewRepresentable {
             center.removeObserver(self)
             center.addObserver(self, selector: #selector(becameKey), name: NSWindow.didBecomeKeyNotification, object: window)
             center.addObserver(self, selector: #selector(willClose), name: NSWindow.willCloseNotification, object: window)
+        }
+
+        func windowShouldClose(_ sender: NSWindow) -> Bool {
+            if isBypassingClosePrompt {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            guard workspace.needsCloseConfirmation else {
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+            let behavior = workspace.environment.remoteCloseBehavior
+            switch behavior {
+            case .stopBackend:
+                workspace.pendingCloseDecision = .stopBackend
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            case .keepBackend:
+                workspace.pendingCloseDecision = .keepBackend
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            case .ask:
+                let alert = NSAlert()
+                alert.alertStyle = .informational
+                let targetLabel = workspace.remoteConnection?.label ?? "Local CLI Server"
+                alert.messageText = "Close Backend Server?"
+                alert.informativeText = "This is the last window connected to \(targetLabel). Do you want to stop the backend server or keep it running?"
+                alert.addButton(withTitle: "Stop Backend & Close")
+                alert.addButton(withTitle: "Keep Backend Running")
+                alert.addButton(withTitle: "Cancel")
+                alert.showsSuppressionButton = true
+                alert.suppressionButton?.title = "Remember my choice"
+                let response = alert.runModal()
+                if response == .alertThirdButtonReturn {
+                    return false
+                }
+                let decision: RemoteCloseBehavior = (response == .alertFirstButtonReturn) ? .stopBackend : .keepBackend
+                if alert.suppressionButton?.state == .on {
+                    workspace.environment.remoteCloseBehavior = decision
+                }
+                workspace.pendingCloseDecision = decision
+                isBypassingClosePrompt = true
+                return originalDelegate?.windowShouldClose?(sender) ?? true
+            }
+        }
+
+        override func responds(to aSelector: Selector!) -> Bool {
+            super.responds(to: aSelector) || (originalDelegate?.responds(to: aSelector) ?? false)
+        }
+
+        override func forwardingTarget(for aSelector: Selector!) -> Any? {
+            if let originalDelegate, originalDelegate.responds(to: aSelector) {
+                return originalDelegate
+            }
+            return super.forwardingTarget(for: aSelector)
         }
 
         @objc private func becameKey() {

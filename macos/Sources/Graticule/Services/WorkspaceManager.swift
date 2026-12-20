@@ -233,7 +233,12 @@ final class PlotSession: ObservableObject, Identifiable {
         regionHistory.updateCurrentRender(result, styleSignature: styleSignature)
         isRendering = false
         errorMessage = nil
-        statusText = customMessage ?? String(format: "Rendered in %.2fs", result.elapsedSec)
+        if let result = currentRender, customMessage == nil {
+            let suffix = result.executedOn == "slurm" ? " (Slurm)" : ""
+            statusText = String(format: "Rendered in %.2fs%@", result.elapsedSec, suffix)
+        } else {
+            statusText = customMessage ?? String(format: "Rendered in %.2fs", result.elapsedSec)
+        }
     }
 
     func refreshRecommendations() async {
@@ -442,12 +447,19 @@ final class AppWorkspaceRegistry: ObservableObject {
     func releaseWorkspaceIfEmpty(_ workspace: WorkspaceManager) {
         guard !workspace.isPrimaryLocal, workspace.sessionOrder.isEmpty else { return }
         workspaces.removeValue(forKey: workspace.id)
-        if workspace.remoteConnection != nil {
+        if let decision = workspace.pendingCloseDecision {
+            workspace.pendingCloseDecision = nil
+            if decision == .keepBackend {
+                return
+            }
+        }
+        if workspace.remoteConnection != nil || workspace.isCLIAttachedBackend {
             let ssh = workspace.sshManager
             let rpc = workspace.rpc
             let isSSHManaged = workspace.remoteConnection?.isSSHManaged == true
             let ownsRPC = workspace.ownsRPC
             Task {
+                await rpc.requestShutdown()
                 if isSSHManaged {
                     await ssh.disconnect()
                 }
@@ -539,9 +551,11 @@ final class AppWorkspaceRegistry: ObservableObject {
         if payload.isRemote {
             ws.localRootDir = nil
             ws.remoteConnection = config
+            ws.isCLIAttachedBackend = true
         } else {
             ws.remoteConnection = nil
-            ws.localRootDir = payload.initialFiles.isEmpty ? payload.rootDir : nil
+            ws.isCLIAttachedBackend = true
+            ws.localRootDir = payload.rootDir
         }
         return config
     }
@@ -647,6 +661,40 @@ final class WorkspaceManager: ObservableObject {
     @Published var isConnectingRemote = false
     @Published var remoteStatusMessage: String?
     @Published var remoteConnectError: String?
+    var isCLIAttachedBackend = false
+    var pendingCloseDecision: RemoteCloseBehavior?
+
+    static func defaultLocalRootDir() -> String {
+        let fm = FileManager.default
+        if let saved = UserDefaults.standard.string(forKey: "Graticule.lastLocalRootDir"),
+           !saved.isEmpty {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: saved, isDirectory: &isDir), isDir.boolValue {
+                return saved
+            }
+        }
+        return fm.homeDirectoryForCurrentUser.path
+    }
+
+    var needsCloseConfirmation: Bool {
+        (remoteConnection != nil || isCLIAttachedBackend) && sessionOrder.count <= 1
+    }
+
+    func chooseLocalRootFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.title = "Choose Folder"
+        panel.prompt = "Open"
+        if let current = localRootDir, !current.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        localRootDir = url.path
+        lastBrowsedDir = url.path
+        UserDefaults.standard.set(url.path, forKey: "Graticule.lastLocalRootDir")
+    }
 
     var browseRootDir: String? {
         remoteConnection?.rootDir ?? localRootDir
@@ -707,6 +755,7 @@ final class WorkspaceManager: ObservableObject {
         self.rpc = rpc
         self.isPrimaryLocal = isPrimaryLocal
         self.ownsRPC = ownsRPC
+        self.localRootDir = Self.defaultLocalRootDir()
         self.envCancellable = environment.objectWillChange.sink { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.objectWillChange.send()

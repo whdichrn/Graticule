@@ -50,6 +50,12 @@ struct SettingsView: View {
                 Text(openBehaviorHint)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Picker("When closing last remote window", selection: $environment.remoteCloseBehavior) {
+                    ForEach(RemoteCloseBehavior.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
                 Picker("Open selected region in", selection: $environment.boxSelectOpensNewWorkspace) {
                     Text(WorkspaceDestination.preferred.currentTitle).tag(false)
                     Text(WorkspaceDestination.preferred.newTitle).tag(true)

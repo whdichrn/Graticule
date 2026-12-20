@@ -33,31 +33,15 @@
     lastDirEntries: [],
   };
 
-  const PALETTE_STOPS = {
+  let paletteStops = {
     panoply: ["rgb(8,36,166)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
     turbo: ["rgb(48,18,59)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
-    rainbow: ["#8e24aa", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
-    seis: ["rgb(166,0,33)", "#ff9500", "#ffd60a", "#ffffff", "#00c8ff", "#007aff"],
-    polar: ["rgb(13,64,191)", "#00c8ff", "#ffffff", "#ff9500", "rgb(191,26,26)"],
-    jet: ["rgb(0,0,128)", "#007aff", "#00c8ff", "#ffd60a", "#ff3b30", "rgb(128,0,0)"],
-    vik: ["rgb(0,18,97)", "rgb(69,148,204)", "#ffffff", "rgb(199,89,46)", "rgb(89,0,8)"],
-    roma: ["rgb(125,23,10)", "#ff9500", "rgb(217,235,166)", "#30b0c7", "rgb(20,51,122)"],
-    batlow: ["rgb(3,26,89)", "rgb(28,89,97)", "rgb(125,130,51)", "rgb(230,156,122)", "rgb(252,207,204)"],
-    viridis: ["rgb(69,0,84)", "rgb(48,105,143)", "rgb(54,184,120)", "rgb(252,232,38)"],
-    plasma: ["rgb(13,8,135)", "rgb(125,3,168)", "rgb(204,71,120)", "rgb(247,148,64)", "rgb(240,250,33)"],
-    relief: ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
-    topo: ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
-    haxby: ["rgb(10,0,121)", "rgb(0,23,211)", "rgb(22,164,253)", "rgb(103,231,231)", "rgb(189,250,165)", "rgb(250,205,98)", "rgb(242,83,81)", "rgb(246,181,177)", "rgb(255,254,253)"],
-    ocean: ["rgb(5,15,56)", "rgb(10,64,133)", "rgb(33,140,191)", "rgb(148,224,235)"],
-    magma: ["#000000", "rgb(82,18,125)", "rgb(184,54,120)", "rgb(252,138,97)", "rgb(252,252,191)"],
-    inferno: ["#000000", "rgb(87,15,110)", "rgb(186,54,84)", "rgb(250,140,10)", "rgb(252,255,163)"],
-    gray: ["#000000", "#8e8e93", "#ffffff"],
     categorical: ["rgb(31,120,181)", "rgb(255,128,13)", "rgb(43,161,43)", "rgb(214,38,41)", "rgb(148,102,189)", "rgb(23,191,207)"],
   };
 
   function paletteGradient(name, reverse = false) {
     const key = String(name || "").trim().toLowerCase();
-    const raw = PALETTE_STOPS[key] || ["#5856d6", "#007aff", "#30b0c7", "#ff9500", "#ff3b30"];
+    const raw = paletteStops[key] || ["#5856d6", "#007aff", "#30b0c7", "#ff9500", "#ff3b30"];
     const stops = reverse ? [...raw].reverse() : raw;
     return `linear-gradient(90deg, ${stops.join(", ")})`;
   }
@@ -225,6 +209,40 @@
     };
   }
 
+  function renderDirBreadcrumbs(rootDir, currentDir) {
+    const box = $("dirBreadcrumbs");
+    if (!box) return;
+    box.innerHTML = "";
+    const normRoot = (rootDir || "").replace(/\/+$/, "") || "/";
+    const normCur = (currentDir || normRoot).replace(/\/+$/, "") || "/";
+    const rootName = normRoot === "/" ? "/" : normRoot.split("/").pop();
+    const segs = [{ label: rootName, path: normRoot }];
+    if (normCur !== normRoot && normCur.startsWith(normRoot === "/" ? "/" : `${normRoot}/`)) {
+      const rel = normCur.slice(normRoot === "/" ? 1 : normRoot.length + 1);
+      let cursor = normRoot;
+      for (const part of rel.split("/").filter(Boolean)) {
+        cursor = cursor === "/" ? `/${part}` : `${cursor}/${part}`;
+        segs.push({ label: part, path: cursor });
+      }
+    }
+    segs.forEach((seg, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        box.appendChild(sep);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-btn";
+      btn.textContent = seg.label;
+      btn.disabled = idx === segs.length - 1;
+      btn.onclick = () => browseDir(seg.path);
+      box.appendChild(btn);
+    });
+    box.scrollLeft = box.scrollWidth;
+  }
+
   function renderFileList() {
     const q = ($("fileFilter")?.value || "").trim().toLowerCase();
     const list = $("fileList");
@@ -237,7 +255,10 @@
     for (const entry of filtered) {
       const el = document.createElement("div");
       el.className = "file-item";
-      el.innerHTML = `<span>${entry.is_dir ? "▸ " : ""}${escapeHtml(entry.name)}</span><span class="meta">${entry.is_dir ? "dir" : formatSize(entry.size)}</span>`;
+      const loaded = !entry.is_dir && state.datasets.has(entry.path);
+      const icon = entry.is_dir ? "📁" : (loaded ? "✓" : "📄");
+      const metaText = entry.is_dir ? "" : formatSize(entry.size);
+      el.innerHTML = `<span class="file-icon${entry.is_dir ? " dir" : ""}">${icon}</span><span class="file-name">${escapeHtml(entry.name)}</span>${metaText ? `<span class="meta">${metaText}</span>` : ""}`;
       el.addEventListener("click", () => {
         if (entry.is_dir) browseDir(entry.path);
         else openDataset(entry.path);
@@ -252,7 +273,7 @@
       state.currentDir = res.dir;
       state.dirParent = res.parent;
       state.lastDirEntries = res.entries || [];
-      $("dirPath").textContent = res.dir;
+      renderDirBreadcrumbs(res.root_dir || state.bootstrap?.root_dir || "", res.dir);
       $("dirUpBtn").disabled = !res.parent;
       renderFileList();
     } catch (err) {
@@ -293,10 +314,10 @@
     tree.innerHTML = "";
     let alt = 0;
 
-    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick, onToggleExpand = null) => {
+    const addRow = (cls, label, detail, isSelected, isPlotted, chevron, onClick, onDblClick, onToggleExpand = null, indentPx = 0) => {
       const row = document.createElement("div");
-      row.className = `tree-row ${cls}${alt % 2 ? " alt" : ""}${isSelected ? " selected" : ""}`;
-      alt += 1;
+      row.className = `tree-row ${cls}${isSelected ? " selected" : ""}`;
+      if (indentPx > 0) row.style.paddingLeft = `${indentPx}px`;
       const chevHtml = chevron
         ? `<button type="button" class="tree-chevron" aria-label="Toggle expand">${chevron}</button>`
         : '<span class="tree-chevron-spacer"></span>';
@@ -333,7 +354,7 @@
       addRow(
         "dataset",
         meta.file_name,
-        `${meta.variables.length} vars`,
+        `${meta.variables.length} var${meta.variables.length === 1 ? "" : "s"}`,
         dsSelected,
         false,
         dsExpanded ? "▾" : "▸",
@@ -344,61 +365,38 @@
           renderInfoPanel();
         },
         toggleDataset,
-        toggleDataset
+        toggleDataset,
+        2
       );
 
       if (!dsExpanded) continue;
 
-      if (plottables.length) {
-        const gExp = Boolean(q) || !state.collapsedPlotGroups.has(meta.file_path);
-        const gSel = state.inspected?.kind === "group" && state.inspected.path === meta.file_path && state.inspected.isPlotable === true;
-        const togglePlotGroup = () => {
-          if (state.collapsedPlotGroups.has(meta.file_path)) state.collapsedPlotGroups.delete(meta.file_path);
-          else state.collapsedPlotGroups.add(meta.file_path);
-          renderSidebarTree();
-        };
+      // Flatten plottable variables directly under the dataset row (matching macOS GUI).
+      for (const v of plottables) {
+        const vSel = state.inspected?.kind === "variable" && state.inspected.path === meta.file_path && state.inspected.varName === v.name;
+        const vPlot = state.plotted?.path === meta.file_path && state.plotted?.varName === v.name;
+        const shape = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
+        const unit = (v.attrs.find(([k]) => k === "units") || [])[1] || "";
+        const detail = v.is_categorical && v.flag_values?.length
+          ? `${shape} · ${v.flag_values.length} flags`
+          : (unit && !(v.is_categorical && unit === "1") ? `${shape} · ${unit}` : shape);
         addRow(
-          "group",
-          `  Plottable Grids (${plottables.length})`,
+          "var",
+          v.name,
+          detail,
+          vSel,
+          vPlot,
           "",
-          gSel,
-          false,
-          gExp ? "▾" : "▸",
           () => {
-            state.inspected = { kind: "group", path: meta.file_path, isPlotable: true };
+            state.inspected = { kind: "variable", path: meta.file_path, varName: v.name };
             switchTab("info");
             renderSidebarTree();
             renderInfoPanel();
           },
-          togglePlotGroup,
-          togglePlotGroup
+          () => plotVariable(meta.file_path, v.name),
+          null,
+          14
         );
-        if (gExp) {
-          for (const v of plottables) {
-            const vSel = state.inspected?.kind === "variable" && state.inspected.path === meta.file_path && state.inspected.varName === v.name;
-            const vPlot = state.plotted?.path === meta.file_path && state.plotted?.varName === v.name;
-            const shape = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
-            const unit = (v.attrs.find(([k]) => k === "units") || [])[1] || "";
-            const detail = v.is_categorical && v.flag_values?.length
-              ? `${shape} · ${v.flag_values.length} flags`
-              : (unit && !(v.is_categorical && unit === "1") ? `${shape} · ${unit}` : shape);
-            addRow(
-              "var",
-              `    ${v.name}`,
-              detail,
-              vSel,
-              vPlot,
-              "",
-              () => {
-                state.inspected = { kind: "variable", path: meta.file_path, varName: v.name };
-                switchTab("info");
-                renderSidebarTree();
-                renderInfoPanel();
-              },
-              () => plotVariable(meta.file_path, v.name)
-            );
-          }
-        }
       }
 
       if (others.length) {
@@ -411,7 +409,7 @@
         };
         addRow(
           "group",
-          `  Coordinates & Other (${others.length})`,
+          `Coordinates & Other (${others.length})`,
           "",
           gSel,
           false,
@@ -423,7 +421,8 @@
             renderInfoPanel();
           },
           toggleOtherGroup,
-          toggleOtherGroup
+          toggleOtherGroup,
+          14
         );
         if (gExp) {
           for (const v of others) {
@@ -431,7 +430,7 @@
             const detail = v.shape.length ? v.shape.join("×") : (v.dtype || "scalar");
             addRow(
               "var",
-              `    ${v.name}`,
+              v.name,
               detail,
               vSel,
               false,
@@ -441,7 +440,10 @@
                 switchTab("info");
                 renderSidebarTree();
                 renderInfoPanel();
-              }
+              },
+              null,
+              null,
+              28
             );
           }
         }
@@ -543,7 +545,8 @@
         applyTransform();
       }
       $("regionReadout").textContent = formatRegion(result.resolved_config.region, state.plotted.config.is_geographic);
-      setStatus(`Rendered in ${result.elapsed_sec.toFixed(2)}s`);
+      const execSuffix = result.executed_on === "slurm" ? " (Slurm)" : "";
+      setStatus(`Rendered in ${result.elapsed_sec.toFixed(2)}s${execSuffix}`);
       clearError();
       renderMapPanel();
     } catch (err) {
@@ -855,7 +858,7 @@
     const panel = $("tabStyle");
     if (!state.plotted) { panel.innerHTML = ""; return; }
     const cfg = state.plotted.config;
-    const cpts = state.bootstrap?.cpts || Object.keys(PALETTE_STOPS);
+    const cpts = state.bootstrap?.cpts || Object.keys(paletteStops);
     const isBuiltIn = cpts.includes(cfg.cpt);
     const mode = cfg.cpt_categorical ? "categorical" : (cfg.cpt_continuous ? "continuous" : "discrete");
     const lo = cfg.cpt_range ? cfg.cpt_range[0] : "";
@@ -1364,7 +1367,11 @@
     try {
       const boot = await apiGet("/api/bootstrap");
       state.bootstrap = boot;
-      $("gmtBadge").textContent = `GMT ${boot.gmt_version}`;
+      if (boot.palette_stops && typeof boot.palette_stops === "object") {
+        paletteStops = boot.palette_stops;
+      }
+      const slurmTag = boot.slurm_available ? " · Slurm" : "";
+      $("gmtBadge").textContent = `GMT ${boot.gmt_version}${slurmTag}`;
       await browseDir(boot.root_dir);
       for (const f of boot.initial_files || []) {
         await openDataset(f, true);
