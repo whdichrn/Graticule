@@ -325,13 +325,31 @@ class GraticuleService:
                 self._temp_owner.name, f"preview_{uuid.uuid4().hex}.png"
             )
 
-        t0 = time.perf_counter()
         pixels = None if is_export else params.get("canvas_pixels")
         if pixels is not None and (
             not isinstance(pixels, list) or len(pixels) != 2
             or not all(isinstance(p, int) and p > 0 for p in pixels)
         ):
             raise ValueError("canvas_pixels requires a positive width and height.")
+
+        if engine._slurm.should_offload(cfg.source_path):
+            backend_root = str(Path(__file__).resolve().parent.parent.parent)
+            payload, _ = engine._slurm.execute_render(
+                engine._runner,
+                config_dict=_plot_config_to_dict(cfg),
+                output_path=target_path,
+                is_export=is_export,
+                include_hover=include_hover,
+                canvas_pixels=pixels,
+                gmt_bin=engine.gmt_bin,
+                python_bin=sys.executable,
+                backend_root=backend_root,
+            )
+            if not is_export and not output_path:
+                self._register_preview_file(target_path)
+            return payload
+
+        t0 = time.perf_counter()
         resolved = engine.render(cfg, target_path, canvas_pixels=pixels)
         if not is_export and not output_path:
             self._register_preview_file(target_path)
@@ -364,6 +382,7 @@ class GraticuleService:
             "hover_grid_size": hover_size,
             "hover_b64": hover_b64,
             "elapsed_sec": float(elapsed),
+            "executed_on": "local",
         }
 
     def _hover_coordinates(self, engine, config, dims_cm):
@@ -466,12 +485,10 @@ class GraticuleService:
                 stream.write(script)
             env = os.environ.copy()
             env["PATH"] = engine.child_path(env.get("PATH", ""))
-            res = subprocess.run(
+            res = engine._runner.run(
                 ["bash", script_path],
                 cwd=td,
                 env=env,
-                capture_output=True,
-                text=True,
                 timeout=180,
             )
             if res.returncode:
@@ -540,8 +557,16 @@ class GraticuleService:
             raise ValueError(f"Unknown RPC method: {method}")
         return handler(params)
 
+    def terminate_active_jobs(self) -> int:
+        with self._state_lock:
+            engine = self._engine
+        if engine is not None:
+            return engine._runner.terminate_all()
+        return 0
+
     def close(self, fast: bool = False) -> None:
         self._stop_event.set()
+        self.terminate_active_jobs()
         wait_pool = not fast and not self._stop_event.is_set()
         self._fast_pool.shutdown(wait=wait_pool, cancel_futures=True)
         self._heavy_pool.shutdown(wait=wait_pool, cancel_futures=True)

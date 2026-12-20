@@ -27,14 +27,17 @@ from . import cn_borders, cpt as cpt_mod, gmt_script, projections
 from .npz_cache import NETCDF_LOCK, resolve_nc_path
 from .plot_config import (
     CPT_OPTIONS,
+    PALETTE_STOPS,
     PlotConfig,
     _is_track_spec,
     _track_columns,
     default_style_for_variable,
     parse_gmt_conf,
 )
+from .process_runner import ProcessRunner
+from .slurm_executor import SlurmExecutor
 
-__all__ = ["GMTEngine", "PlotConfig", "parse_gmt_conf", "_is_track_spec", "_track_columns"]
+__all__ = ["GMTEngine", "PlotConfig", "PALETTE_STOPS", "parse_gmt_conf", "_is_track_spec", "_track_columns"]
 
 
 class GMTEngine:
@@ -76,7 +79,7 @@ class GMTEngine:
     def download_cn_border_dataset(cls, dest_dir: Optional[str] = None) -> Dict[str, Any]:
         return cn_borders.download_cn_border_dataset(dest_dir)
 
-    def __init__(self, gmt_bin: Optional[str] = None):
+    def __init__(self, gmt_bin: Optional[str] = None, enable_slurm: bool = True):
         self.gmt_bin = self._find_gmt(gmt_bin)
         if not self.gmt_bin:
             raise RuntimeError("GMT 6 was not found. Install GMT and Ghostscript in the Python environment, add GMT to PATH, or set GMT_BIN.")
@@ -86,6 +89,8 @@ class GMTEngine:
         self._preview_cache = OrderedDict()
         self._dims_cache = OrderedDict()
         self._lock = threading.RLock()
+        self._runner = ProcessRunner()
+        self._slurm = SlurmExecutor(enabled=enable_slurm)
 
     @classmethod
     def _find_gmt(cls, explicit_path=None):
@@ -104,6 +109,7 @@ class GMTEngine:
         return next((os.path.abspath(p) for p in candidates if p and os.path.isfile(p) and os.access(p, os.X_OK)), None)
 
     def close(self):
+        self._runner.terminate_all()
         self._cache_owner.cleanup()
 
     def child_path(self, base_path: Optional[str] = None) -> str:
@@ -150,13 +156,11 @@ class GMTEngine:
     def _run(self, args, input=None):
         """Classic operations have isolated histories and never modify the user's cwd."""
         with tempfile.TemporaryDirectory() as td:
-            res = subprocess.run(
+            res = self._runner.run(
                 [self.gmt_bin, *args, "--GMT_HISTORY=false"],
                 input=input,
                 cwd=td,
                 env=self._env(td),
-                capture_output=True,
-                text=True,
                 timeout=180,
             )
         if res.returncode:
@@ -764,7 +768,7 @@ class GMTEngine:
                 Path(cat_cpt_path).write_text(self._categorical_cpt_text(render_cfg, grid), encoding="utf-8")
             ps_target = os.path.join(td, "map")
             for args in self._commands(render_cfg, ps_target, "ps", grid, cat_cpt_path=cat_cpt_path):
-                res = subprocess.run([self.gmt_bin, *args], cwd=td, env=env, capture_output=True, text=True, timeout=180)
+                res = self._runner.run([self.gmt_bin, *args], cwd=td, env=env, timeout=180)
                 if res.returncode:
                     raise RuntimeError(f"GMT {args[0]} failed:\n{res.stderr.strip()}")
             psfile = ps_target + ".ps"
@@ -773,12 +777,10 @@ class GMTEngine:
                 return config
             code = {"png": "g", "jpg": "j", "pdf": "f", "eps": "e", "tif": "t", "svg": "f"}[fmt]
             conv_target = os.path.join(td, "converted")
-            res = subprocess.run(
+            res = self._runner.run(
                 [self.gmt_bin, "psconvert", psfile, "-A", f"-T{code}", f"-E{render_cfg.dpi}", f"-F{conv_target}", "-V"],
                 cwd=td,
                 env=env,
-                capture_output=True,
-                text=True,
                 timeout=180,
             )
             if res.returncode:
@@ -789,7 +791,7 @@ class GMTEngine:
                 cairo = shutil.which("pdftocairo", path=env["PATH"])
                 if not cairo:
                     raise RuntimeError("SVG export requires pdftocairo (Poppler). PDF export is also available.")
-                subprocess.run([cairo, "-svg", rendered, conv_target + ".svg"], check=True, capture_output=True, timeout=180)
+                self._runner.run([cairo, "-svg", rendered, conv_target + ".svg"], timeout=180, check=True)
                 rendered = conv_target + ".svg"
             shutil.copyfile(rendered, output_image_path)
             match = re.search(r"\[([-+\d.eE]+) ([-+\d.eE]+) ([-+\d.eE]+) ([-+\d.eE]+)\]", res.stderr)

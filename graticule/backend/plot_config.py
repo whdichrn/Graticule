@@ -29,6 +29,29 @@ CPT_OPTIONS = [
     "categorical", # Discrete qualitative palette for flag/class grids
 ]
 
+# Canonical CSS gradient color stops shared across GUI and Web UI.
+PALETTE_STOPS = {
+    "panoply": ["rgb(8,36,166)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    "turbo": ["rgb(48,18,59)", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    "rainbow": ["#8e24aa", "#007aff", "#00c8ff", "#28cd41", "#ffd60a", "#ff9500", "#ff3b30"],
+    "seis": ["rgb(166,0,33)", "#ff9500", "#ffd60a", "#ffffff", "#00c8ff", "#007aff"],
+    "polar": ["rgb(13,64,191)", "#00c8ff", "#ffffff", "#ff9500", "rgb(191,26,26)"],
+    "jet": ["rgb(0,0,128)", "#007aff", "#00c8ff", "#ffd60a", "#ff3b30", "rgb(128,0,0)"],
+    "vik": ["rgb(0,18,97)", "rgb(69,148,204)", "#ffffff", "rgb(199,89,46)", "rgb(89,0,8)"],
+    "roma": ["rgb(125,23,10)", "#ff9500", "rgb(217,235,166)", "#30b0c7", "rgb(20,51,122)"],
+    "batlow": ["rgb(3,26,89)", "rgb(28,89,97)", "rgb(125,130,51)", "rgb(230,156,122)", "rgb(252,207,204)"],
+    "viridis": ["rgb(69,0,84)", "rgb(48,105,143)", "rgb(54,184,120)", "rgb(252,232,38)"],
+    "plasma": ["rgb(13,8,135)", "rgb(125,3,168)", "rgb(204,71,120)", "rgb(247,148,64)", "rgb(240,250,33)"],
+    "relief": ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
+    "topo": ["rgb(13,56,140)", "rgb(64,158,217)", "rgb(51,158,77)", "rgb(217,191,115)", "#ffffff"],
+    "haxby": ["rgb(10,0,121)", "rgb(0,23,211)", "rgb(22,164,253)", "rgb(103,231,231)", "rgb(189,250,165)", "rgb(250,205,98)", "rgb(242,83,81)", "rgb(246,181,177)", "rgb(255,254,253)"],
+    "ocean": ["rgb(5,15,56)", "rgb(10,64,133)", "rgb(33,140,191)", "rgb(148,224,235)"],
+    "magma": ["#000000", "rgb(82,18,125)", "rgb(184,54,120)", "rgb(252,138,97)", "rgb(252,252,191)"],
+    "inferno": ["#000000", "rgb(87,15,110)", "rgb(186,54,84)", "rgb(250,140,10)", "rgb(252,255,163)"],
+    "gray": ["#000000", "#8e8e93", "#ffffff"],
+    "categorical": ["rgb(31,120,181)", "rgb(255,128,13)", "rgb(43,161,43)", "rgb(214,38,41)", "rgb(148,102,189)", "rgb(23,191,207)"],
+}
+
 
 def _is_track_spec(spec: str) -> bool:
     return bool(_track_columns(spec))

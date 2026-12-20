@@ -113,9 +113,14 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert b"/api/render" in _req(f"{base}/static/app.js").read()
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
 
-        # Bootstrap exposes python & gs_bin for remote GUI parity
+        # Bootstrap exposes python, gs_bin, palette_stops, and slurm metadata
         assert boot["result"]["python"]
         assert "gs_bin" in boot["result"]
+        assert isinstance(boot["result"]["palette_stops"], dict)
+        assert len(boot["result"]["palette_stops"]) == 19
+        assert "slurm_available" in boot["result"]
+        assert "slurm_partition" in boot["result"]
+        assert "slurm_threshold_gb" in boot["result"]
 
         # parse_script endpoint
         parsed_res = json.loads(

@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import webbrowser
 
 from ..backend.nc_reader import format_cdl
+from ..backend.plot_config import PALETTE_STOPS
 from ..backend.service import GraticuleService
 
 
@@ -282,6 +283,7 @@ class GraticuleWebServer:
                             return
                         ping = owner.service.dispatch("ping", {})
                         cpts = owner.service.dispatch("get_cpt_options", {})["cpts"]
+                        slurm = owner.service._get_engine()._slurm
                         self._send_json(200, {
                             "ok": True,
                             "result": {
@@ -294,6 +296,10 @@ class GraticuleWebServer:
                                 "root_dir": owner.root_lexical,
                                 "initial_files": list(owner.initial_files),
                                 "cpts": cpts,
+                                "palette_stops": PALETTE_STOPS,
+                                "slurm_available": slurm.available,
+                                "slurm_partition": slurm.partition,
+                                "slurm_threshold_gb": slurm.threshold_gb,
                             },
                         })
                         return
@@ -466,6 +472,12 @@ class GraticuleWebServer:
                         self._send_json(200, {"ok": True, "result": result})
                         return
 
+                    if path == "/api/shutdown":
+                        owner.service.terminate_active_jobs()
+                        self._send_json(200, {"ok": True, "result": {"shutting_down": True}})
+                        threading.Thread(target=owner.close, daemon=True).start()
+                        return
+
                     self._send_error_json(404, "Unknown endpoint.")
                 except PermissionError as exc:
                     self._send_error_json(403, str(exc))
@@ -576,6 +588,7 @@ class GraticuleWebServer:
             return
         self._closed = True
         self._stop_watchdog.set()
+        self.service.terminate_active_jobs()
         if self._serving:
             try:
                 self._httpd.shutdown()
@@ -622,11 +635,17 @@ def build_serve_parser() -> argparse.ArgumentParser:
     parser.add_argument("--idle-timeout", type=float, default=0.0, help="Exit after N seconds of inactivity (0 disables)")
     parser.add_argument("--login-host", default=None, help="SSH login host shown in forwarding hints (for HPC compute nodes)")
     parser.add_argument("--json-startup", action="store_true", help="Print a machine-readable GRATICULE_READY JSON line on startup")
+    parser.add_argument("--slurm-partition", default=None, help="Slurm partition for large-dataset compute offloading")
+    parser.add_argument("--slurm-threshold-gb", type=float, default=None, help="File-size threshold in GiB for Slurm offloading (default: 1.0, 0 disables)")
     return parser
 
 
 def run_serve_cli(argv: List[str]) -> int:
     args = build_serve_parser().parse_args(argv)
+    if args.slurm_partition is not None:
+        os.environ["GRATICULE_SLURM_PARTITION"] = str(args.slurm_partition)
+    if args.slurm_threshold_gb is not None:
+        os.environ["GRATICULE_SLURM_THRESHOLD_GB"] = str(args.slurm_threshold_gb)
     in_hpc = detect_hpc_job()
     host = args.host if args.host is not None else ("0.0.0.0" if in_hpc else "127.0.0.1")
     require_token = not args.no_token
@@ -651,7 +670,16 @@ def run_serve_cli(argv: List[str]) -> int:
     )
 
     def _handle_stop(_signum, _frame):
-        threading.Thread(target=server._httpd.shutdown, daemon=True).start()
+        def _stop() -> None:
+            try:
+                server.service.terminate_active_jobs()
+            except Exception:
+                pass
+            try:
+                server._httpd.shutdown()
+            except Exception:
+                pass
+        threading.Thread(target=_stop, daemon=True).start()
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
