@@ -106,6 +106,12 @@ final class GraticuleTests: XCTestCase {
         XCTAssertEqual(decoded?.remoteInit, "")
         XCTAssertEqual(decoded?.slurmPartition, "")
         XCTAssertEqual(decoded?.slurmThresholdGB, "")
+
+        // Release note decoding for What's New dialog
+        let noteJSON = Data(#"{"version":"0.9.0","date":"2026-12-21","title":"Update","highlights":["Feature A"]}"#.utf8)
+        let note = try? JSONDecoder().decode(ReleaseNoteEntry.self, from: noteJSON)
+        XCTAssertEqual(note?.version, "0.9.0")
+        XCTAssertEqual(note?.highlights, ["Feature A"])
     }
 
     @MainActor
@@ -215,7 +221,7 @@ final class GraticuleTests: XCTestCase {
         await client.configure(pythonPath: python, gmtPath: gmt, sourceRoot: root)
 
         let info = try await client.ping()
-        XCTAssertEqual(info.version, "0.8.3")
+        XCTAssertEqual(info.version, "0.9.0")
         XCTAssertFalse(info.gmtVersion.isEmpty)
 
         let ds = try await client.openDataset(path: tempNC.path)

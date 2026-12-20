@@ -11,7 +11,9 @@ Native macOS SwiftUI and Python/GMT 6 viewer and publication-grade cartographic 
 - **Format Support**: NetCDF (`.nc`, `.nc4`, `.cdf`), GMT grids (`.grd`), HDF5 (`.h5`, `.hdf`), and NumPy archives (`.npz` with automatic cached NetCDF conversion).
 - **Along-track NetCDF**: Plot numeric 1D observations as colored points when longitude and latitude share their dimension (e.g., `lon(time)`, `lat(time)`, `value(time)`), grouped cleanly in the sidebar.
 - **Large-Grid Performance**: Fast previews sample large NetCDF grids to fit the canvas; **Export Image** renders separately at 300 DPI or higher.
-- **Interactive Subregion & Polar Presets**: Box-select geographic subregions (drill down with the Path Bar or open a separate workspace with `⌥`-drag) and jump to Arctic/Antarctic stereographic presets.
+- **Interactive Subregion & Polar Presets**: Box-select geographic subregions with natural outward snapping (`⌥`-drag for exact unsnapped bounds; `⌘`-drag on macOS to open in a new tab/window), drill down with the Path Bar, and jump to Arctic/Antarctic stereographic presets.
+- **Full WebUI Parity**: Offline 3-pane Web UI with editable GMT Script editor (`Apply & Render` / `Run in Bash`), central meridian controls, 3-state Color Range (`Auto` / `Symmetric` / `Manual`), nested HDF5 groups, Quick Export PNG/JPEG/TIFF, keyboard shortcuts, and a live Server Environment dialog.
+- **SSH Incremental Sync & Slurm Offloading**: Built-in SSH connector syncs backend updates via SHA-256 manifest caching, supports `--gmt` and `--remote-init` for custom server modules, automatically offloads large grids (`>1 GiB` by default) to Slurm compute nodes when available, and cancels active subprocess groups on shutdown.
 - **Reproducible GMT 6 Modern Mode Workflow**: Inspect, edit, synchronize, or export standalone `gmt` bash scripts for headless batch reproduction at any time.
 - **Optional GMT-China CN-Border Support**: Disabled by default; enable in **Settings (`⌘,`) → General → Show GMT-China border options**.
 
@@ -39,10 +41,13 @@ graticule
 graticule dataset.nc
 graticule ./data --web
 
-# Connect to a remote SSH server in the foreground (syncs backend automatically)
+# Connect to a remote SSH server in the foreground (incremental SHA-256 sync)
 graticule ssh user@host:/path/to/data
 graticule user@host:/path/to/grid.nc
-graticule ssh://user@host/path/to/data --web
+graticule ssh://user@host/path/to/data --web --remote-init "module load gmt"
+
+# Customize remote GMT or Slurm compute-node offloading
+graticule ssh user@host:/path/to/data --gmt /path/to/gmt --slurm-threshold-gb 1.0
 
 # Attach GUI or browser to an already running server (e.g., forwarded from HPC)
 graticule "http://127.0.0.1:8765/?token=..."

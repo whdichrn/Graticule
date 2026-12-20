@@ -1,0 +1,15 @@
+[
+  {
+    "version": "0.9.0",
+    "date": "2026-12-21",
+    "title": "Server-First Architecture, Full WebUI & HPC/Slurm Support",
+    "highlights": [
+      "Single HTTP server core powering both the native macOS GUI and the offline 3-pane WebUI via the unified `graticule [TARGET]` CLI (`--web`, `--serve`, and `ssh host:/path`).",
+      "Built-in SSH connector with SHA-256 incremental backend sync, cached remote Python detection, `--gmt` / `--remote-init` flags, and a live Server Environment dialog.",
+      "Automatic Slurm compute-node offloading for large datasets (>1 GiB) with managed process-group cancellation on shutdown and configurable close-backend behavior.",
+      "Natural dataset extent cleaning and outward box-selection snapping (`Option/Alt`-drag for exact unsnapped bounds; `Command`-drag to open in a new tab on macOS).",
+      "Full WebUI parity: editable GMT Script editor (`Apply & Render` / `Run in Bash`), central meridian controls, 3-state Color Range, nested HDF5 groups, Quick Export PNG/JPEG/TIFF, and keyboard shortcuts.",
+      "Unified `Files` and `Datasets` sidebars across GUI and WebUI, full CDL metadata with 1D coordinates, and proper multi-line attribute rendering."
+    ]
+  }
+]

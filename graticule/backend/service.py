@@ -18,16 +18,31 @@ import uuid
 
 import numpy as np
 
+from .. import __version__ as SERVER_VERSION
 from .gmt_engine import GMTEngine, PlotConfig
 from .nc_reader import DatasetMeta, NetCDFMetadataReader
 from .sampling import ValueSampler
 from .slurm_executor import SlurmExecutor
 
 
-SERVER_VERSION = "0.8.3"
 HOVER_GRID_SIZE = 65
 PREVIEW_CACHE_LIMIT = 24
 DATASET_CACHE_LIMIT = 32
+
+
+def load_release_notes(version: Optional[str] = None) -> Dict[str, Any]:
+    """Load single-source release notes from graticule/releases.json."""
+    notes_path = Path(__file__).resolve().parent.parent / "releases.json"
+    try:
+        raw = json.loads(notes_path.read_text(encoding="utf-8"))
+        entries = raw if isinstance(raw, list) else []
+    except Exception:
+        entries = []
+    target_ver = version or SERVER_VERSION
+    current = next((e for e in entries if isinstance(e, dict) and e.get("version") == target_ver), None)
+    if current is None and entries and isinstance(entries[0], dict):
+        current = entries[0]
+    return {"current": current, "releases": entries}
 
 
 def _cleanup_stale_temp_dirs(max_age_sec: float = 86400.0) -> None:
@@ -326,13 +341,15 @@ class GraticuleService:
         return image_path
 
     def _handle_ping(self, params: Dict[str, Any]) -> Dict[str, Any]:
-        engine = self._get_engine()
+        env = self.get_environment_status()
+        if not env["gmt_available"]:
+            raise RuntimeError(env["gmt_error"] or "GMT 6 was not found.")
         return {
-            "version": SERVER_VERSION,
-            "gmt_version": engine.get_version(),
-            "gmt_bin": engine.gmt_bin,
-            "gs_bin": shutil.which("gs", path=engine.child_path()),
-            "python": sys.executable,
+            "version": env["version"],
+            "gmt_version": env["gmt_version"],
+            "gmt_bin": env["gmt_bin"],
+            "gs_bin": env["gs_bin"] or None,
+            "python": env["python"],
         }
 
     def _handle_open_dataset(self, params: Dict[str, Any]) -> Dict[str, Any]:

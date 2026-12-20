@@ -26,7 +26,7 @@ import webbrowser
 
 from ..backend.nc_reader import format_cdl
 from ..backend.plot_config import PALETTE_STOPS
-from ..backend.service import GraticuleService
+from ..backend.service import GraticuleService, load_release_notes
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -50,6 +50,7 @@ _LOGIN_HTML = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Graticule — Sign In</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
@@ -266,6 +267,11 @@ class GraticuleWebServer:
                         self._send_bytes(200, index_file.read_bytes(), "text/html; charset=utf-8")
                         return
 
+                    if path == "/favicon.ico":
+                        icon_file = STATIC_DIR / "favicon.svg"
+                        self._send_bytes(200, icon_file.read_bytes(), "image/svg+xml")
+                        return
+
                     if path.startswith("/static/"):
                         name = os.path.basename(path[len("/static/"):])
                         if not name or "/" in name or ".." in name:
@@ -292,6 +298,7 @@ class GraticuleWebServer:
                                 "initial_files": list(owner.initial_files),
                                 "cpts": cpts,
                                 "palette_stops": PALETTE_STOPS,
+                                "release_notes": load_release_notes(env_status["version"]),
                             },
                         })
                         return

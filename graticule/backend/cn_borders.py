@@ -11,8 +11,10 @@ import urllib.request
 import zipfile
 
 
+from .. import __version__
+
 DEFAULT_CN_BORDER_DIR = os.path.expanduser("~/.gmt/china-geospatial-data")
-CN_BORDER_USER_AGENT = "Graticule/0.8.3"
+CN_BORDER_USER_AGENT = f"Graticule/{__version__}"
 
 
 def find_cn_border_file(variant: str = "l1", explicit_dir: str = "") -> Optional[str]:

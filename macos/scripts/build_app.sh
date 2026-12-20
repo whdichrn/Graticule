@@ -180,17 +180,20 @@ if [[ "$PORTABLE" == true ]]; then
     INFO_GMT=""
 fi
 
-"$PYTHON_BIN" -B - "$MACOS_DIR/Resources/Info.plist.template" "$APP_BUNDLE/Contents/Info.plist" "$INFO_ROOT" "$INFO_PY" "$INFO_GMT" "$SDK_VERSION" <<'PY'
+APP_VERSION="$("$PYTHON_BIN" -B -c "import re, pathlib; m = re.search(r'__version__\s*=\s*\"([^\"]+)\"', pathlib.Path('$REPO_ROOT/graticule/__init__.py').read_text()); print(m.group(1) if m else '0.0.0')")"
+
+"$PYTHON_BIN" -B - "$MACOS_DIR/Resources/Info.plist.template" "$APP_BUNDLE/Contents/Info.plist" "$INFO_ROOT" "$INFO_PY" "$INFO_GMT" "$SDK_VERSION" "$APP_VERSION" <<'PY'
 import sys
 from pathlib import Path
 
-template_path, out_path, root, py_bin, gmt_bin, sdk_ver = sys.argv[1:7]
+template_path, out_path, root, py_bin, gmt_bin, sdk_ver, app_ver = sys.argv[1:8]
 text = Path(template_path).read_text(encoding="utf-8")
 text = (
     text.replace("__SOURCE_ROOT__", root)
     .replace("__DEFAULT_PYTHON__", py_bin)
     .replace("__DEFAULT_GMT__", gmt_bin)
     .replace("__SDK_VERSION__", sdk_ver)
+    .replace("__VERSION__", app_ver)
 )
 Path(out_path).write_text(text, encoding="utf-8")
 PY

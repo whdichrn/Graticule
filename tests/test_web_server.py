@@ -110,14 +110,26 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert exp_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
 
         # Static assets served without external dependencies & expose full parity hooks
-        app_js = _req(f"{base}/static/app.js").read()
-        assert b"/api/render" in app_js
-        assert b"/api/parse_script" in app_js
-        assert b"/api/run_script" in app_js
-        assert b"/api/install_cn_border" in app_js
-        assert b"/api/shutdown" in app_js
-        assert b"exact" in app_js
+        helpers_js = _req(f"{base}/static/app-helpers.js").read()
+        panels_js = _req(f"{base}/static/app-panels.js").read()
+        main_js = _req(f"{base}/static/app.js").read()
+        combined_js = helpers_js + panels_js + main_js
+        assert b"/api/render" in combined_js
+        assert b"/api/parse_script" in combined_js
+        assert b"/api/run_script" in combined_js
+        assert b"/api/install_cn_border" in combined_js
+        assert b"/api/shutdown" in combined_js
+        assert b"exact" in combined_js
+        assert b"whatsNewModal" in combined_js
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
+
+        # Favicon & release notes metadata
+        fav_resp = _req(f"{base}/favicon.ico")
+        assert fav_resp.headers.get("Content-Type") == "image/svg+xml"
+        assert b"<svg" in fav_resp.read()
+        rel = boot["result"].get("release_notes", {})
+        assert rel.get("current", {}).get("version") == boot["result"]["version"]
+        assert rel.get("current", {}).get("highlights")
 
         # Quick preview transcoding (JPEG & TIFF)
         jpg_resp = _req(f"{base}{res['image_url']}?download=1&format=jpg&name=field.jpg", headers=tok_hdr)

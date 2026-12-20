@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "graticule"
-version = "0.8.3"
+dynamic = ["version"]
 description = "Native macOS SwiftUI and Python/GMT 6 viewer and cartographic plotter for NetCDF, HDF, and GMT grids."
 readme = "README.md"
 license = {text = "MIT"}
@@ -35,5 +35,8 @@ graticule = "graticule.cli:main"
 [tool.setuptools.packages.find]
 include = ["graticule*"]
 
+[tool.setuptools.dynamic]
+version = {attr = "graticule.__version__"}
+
 [tool.setuptools.package-data]
-graticule = ["web/static/*"]
+graticule = ["releases.json", "web/static/*"]

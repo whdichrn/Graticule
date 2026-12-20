@@ -53,6 +53,15 @@ body { display: flex; flex-direction: column; overflow: hidden; }
 }
 .toolbar-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .brand { font-size: 14px; font-weight: 650; }
+.brand-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.brand-btn:hover { background: var(--surface-alt); }
 .header-title { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
 
 .btn, .btn-xs, .seg-btn {
@@ -591,4 +600,22 @@ details.advanced-card[open] > summary::after { content: "▾"; }
   justify-content: space-between;
   align-items: center;
   gap: 10px;
+}
+.whats-new-subtitle { font-size: 13px; font-weight: 600; color: var(--text); }
+.whats-new-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: var(--text);
+}
+.whats-new-list code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  background: var(--surface-alt);
+  padding: 1px 4px;
+  border-radius: 4px;
 }

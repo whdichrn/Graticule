@@ -105,6 +105,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         showPendingWorkspace()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            WhatsNewView.showIfNeeded()
+        }
     }
 
     func application(_ application: NSApplication, open urls: [URL]) {
@@ -172,6 +175,7 @@ struct GraticuleApp: App {
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Graticule") { AboutView.show() }
+                Button("What's New…") { WhatsNewView.show() }
                 Divider()
                 Button("Install 'graticule' Command…") {
                     let alert = NSAlert()

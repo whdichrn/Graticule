@@ -4,12 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Graticule</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
   <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
   <header class="toolbar">
     <div class="toolbar-group toolbar-left">
-      <strong class="brand">Graticule</strong>
+      <button id="brandTitle" class="brand brand-btn" type="button" title="What's New in Graticule">Graticule</button>
       <span id="headerTitle" class="header-title"></span>
     </div>
 
@@ -122,7 +123,7 @@
       <div id="canvasViewport" class="canvas-viewport">
         <div id="emptyState" class="empty-state">
           <h2>Open a NetCDF, GMT Grid, or NPZ File</h2>
-          <p>Select a dataset from <strong>Server Files</strong> on the left to inspect CDL metadata or double-click any variable to render with GMT.</p>
+          <p>Select a dataset from <strong>Files</strong> on the left to inspect CDL metadata or double-click any variable to render with GMT.</p>
         </div>
         <img id="mapImage" class="map-image hidden" alt="Rendered map" draggable="false">
         <div id="selectionBox" class="selection-box hidden"></div>
@@ -210,7 +211,10 @@
       </div>
       <div id="envError" class="modal-error hidden"></div>
       <div class="modal-foot">
-        <button id="envResetBtn" class="btn" type="button">Reset to Auto</button>
+        <div class="modal-actions">
+          <button id="envResetBtn" class="btn" type="button">Reset to Auto</button>
+          <button id="envWhatsNewBtn" class="btn" type="button">What's New…</button>
+        </div>
         <div class="modal-actions">
           <button id="envApplyBtn" class="btn btn-primary" type="button">Apply</button>
         </div>
@@ -242,6 +246,26 @@
     </div>
   </div>
 
+  <div id="whatsNewModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-sm">
+      <div class="modal-head">
+        <div>
+          <h3 id="whatsNewTitle">What's New in Graticule</h3>
+          <p id="whatsNewMeta" class="muted small"></p>
+        </div>
+        <div class="modal-actions">
+          <button id="whatsNewCloseBtn" class="btn btn-primary" type="button">Continue</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div id="whatsNewSubtitle" class="whats-new-subtitle"></div>
+        <ul id="whatsNewList" class="whats-new-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app-helpers.js"></script>
+  <script src="/static/app-panels.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
