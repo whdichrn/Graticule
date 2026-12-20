@@ -34,3 +34,6 @@ graticule = "graticule.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["graticule*"]
+
+[tool.setuptools.package-data]
+graticule = ["web/static/*"]

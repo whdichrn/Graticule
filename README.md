@@ -40,8 +40,14 @@ Use the CLI:
 # Print dataset metadata and variable list
 graticule dataset.nc -i
 
+# Print ncdump -h style CDL header summary
+graticule dataset.nc --cdl
+
 # Render a publication PNG
 graticule dataset.nc -v elevation -o map.png -J IntMollOcean -C turbo --mask land --dpi 300
+
+# Render a categorical flag grid with automatic CF flag detection
+graticule GEBCO_2026_TID.nc -v tid --categorical -o tid.png
 
 # Plot a geolocated track using the Haxby palette
 graticule example.nc -v value -C haxby -o track.png
@@ -51,6 +57,14 @@ graticule dataset.nc -v temperature -o regional.pdf -R 110/125/18/30 -T -50/50
 
 # Export a reproducible GMT Modern Mode script
 graticule dataset.nc -v elevation -s > run_plot.sh
+
+# Launch the local Web UI (zero extra Python dependencies)
+graticule serve --root /path/to/data --open
+
+# Or on a remote Linux/HPC server via SSH port forwarding
+graticule serve --root /data --port 8765
+# Then on your local machine:
+ssh -L 8765:127.0.0.1:8765 user@server
 ```
 
 ### 2. Build & Install Native macOS App (`Graticule.app`)

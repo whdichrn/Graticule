@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Graticule</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <header class="toolbar">
+    <div class="toolbar-group toolbar-left">
+      <strong class="brand">Graticule</strong>
+      <span id="headerTitle" class="header-title"></span>
+    </div>
+
+    <div class="toolbar-group toolbar-center">
+      <div class="segmented" role="group" aria-label="Interaction mode">
+        <button id="modePanBtn" class="seg-btn active" type="button" title="Pan mode">Pan</button>
+        <button id="modeSelectBtn" class="seg-btn" type="button" title="Box select drill-down">Select</button>
+      </div>
+
+      <div class="dropdown">
+        <button id="polarMenuBtn" class="btn" type="button" disabled>Polar</button>
+        <div id="polarMenu" class="menu hidden">
+          <button type="button" data-polar="0,360,60,90,S0/90/15c,Arctic 60N-90N">Arctic (60°N–90°N)</button>
+          <button type="button" data-polar="0,360,-90,-60,S0/-90/15c,Antarctic 60S-90S">Antarctic (60°S–90°S)</button>
+        </div>
+      </div>
+
+      <button id="fitBtn" class="btn" type="button" disabled title="Fit map to view">Fit</button>
+      <button id="actualBtn" class="btn" type="button" disabled title="Actual size 100%">1:1</button>
+      <button id="refreshBtn" class="btn" type="button" disabled title="Re-render active plot">Render</button>
+    </div>
+
+    <div class="toolbar-group toolbar-right">
+      <button id="scriptBtn" class="btn" type="button" disabled>Script</button>
+
+      <div class="dropdown">
+        <button id="exportMenuBtn" class="btn" type="button" disabled>Export</button>
+        <div id="exportMenu" class="menu menu-right hidden">
+          <button type="button" id="quickExportBtn">Quick Export PNG (Instant)</button>
+          <hr>
+          <button type="button" data-export="png">Publication PNG (300 DPI)</button>
+          <button type="button" data-export="pdf">Publication PDF</button>
+          <button type="button" data-export="svg">Publication SVG</button>
+          <button type="button" data-export="tif">Publication TIFF</button>
+        </div>
+      </div>
+
+      <button id="inspectorToggleBtn" class="btn active" type="button">Inspector</button>
+    </div>
+  </header>
+
+  <main id="workspace" class="workspace">
+    <aside class="sidebar">
+      <div class="sidebar-section">
+        <div class="sidebar-section-head">
+          <span>Server Files</span>
+          <button id="toggleBrowserBtn" class="btn-link" type="button">Hide</button>
+        </div>
+        <div id="fileBrowser" class="file-browser">
+          <div class="browser-nav">
+            <button id="dirUpBtn" class="btn-xs" type="button" disabled>Up</button>
+            <span id="dirPath" class="dir-path"></span>
+          </div>
+          <div id="fileList" class="file-list"></div>
+        </div>
+      </div>
+
+      <div class="sidebar-filter">
+        <input id="varFilter" type="search" placeholder="Filter variables…">
+      </div>
+
+      <div id="datasetTree" class="dataset-tree" role="tree"></div>
+
+      <div class="sidebar-footer">
+        <span id="fileCount">0 files</span>
+        <span id="gmtBadge"></span>
+      </div>
+    </aside>
+
+    <section class="canvas-pane">
+      <div id="breadcrumbBar" class="breadcrumb-bar hidden"></div>
+      <div id="errorBanner" class="error-banner hidden">
+        <span id="errorText"></span>
+        <button id="errorDismissBtn" class="btn-xs" type="button">Dismiss</button>
+      </div>
+
+      <div id="canvasViewport" class="canvas-viewport">
+        <div id="emptyState" class="empty-state">
+          <h2>Open a NetCDF, GMT Grid, or NPZ File</h2>
+          <p>Select a dataset from <strong>Server Files</strong> on the left to inspect CDL metadata or double-click any variable to render with GMT.</p>
+        </div>
+        <img id="mapImage" class="map-image hidden" alt="Rendered map" draggable="false">
+        <div id="selectionBox" class="selection-box hidden"></div>
+        <div id="loadingOverlay" class="loading-overlay hidden">Rendering with GMT…</div>
+      </div>
+
+      <div id="hudBar" class="hud-bar hidden">
+        <div id="sliceControls" class="slice-controls"></div>
+        <div class="hud-readout">
+          <span id="coordReadout" class="mono">Lon --  Lat --</span>
+          <span id="valueReadout" class="mono"></span>
+          <span id="zoomReadout" class="mono">100%</span>
+          <span id="regionReadout" class="mono muted"></span>
+          <span id="statusReadout" class="status-text">Ready</span>
+        </div>
+      </div>
+    </section>
+
+    <aside id="inspector" class="inspector">
+      <div class="segmented inspector-tabs" role="tablist">
+        <button type="button" class="seg-btn active" data-tab="info">Info</button>
+        <button type="button" class="seg-btn" data-tab="map" id="tabMapBtn" disabled>Map</button>
+        <button type="button" class="seg-btn" data-tab="style" id="tabStyleBtn" disabled>Style</button>
+      </div>
+
+      <div id="tabInfo" class="inspector-panel"></div>
+      <div id="tabMap" class="inspector-panel hidden"></div>
+      <div id="tabStyle" class="inspector-panel hidden"></div>
+    </aside>
+  </main>
+
+  <div id="cdlModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="cdlTitle">CDL (ncdump -h)</h3>
+          <p id="cdlPath" class="muted small mono"></p>
+        </div>
+        <div class="modal-actions">
+          <label class="checkbox-inline"><input type="checkbox" id="cdlWrapChk" checked> Wrap lines</label>
+          <input id="cdlFilter" type="search" placeholder="Filter lines…">
+          <button id="cdlCopyBtn" class="btn" type="button">Copy CDL</button>
+          <button id="cdlCloseBtn" class="btn" type="button">Done</button>
+        </div>
+      </div>
+      <pre id="cdlText" class="code-view wrap"></pre>
+    </div>
+  </div>
+
+  <div id="scriptModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h3>GMT Modern Mode Script</h3>
+          <p class="muted small">Reproducible standalone Bash script for the active plot.</p>
+        </div>
+        <div class="modal-actions">
+          <button id="scriptCopyBtn" class="btn" type="button">Copy</button>
+          <button id="scriptDownloadBtn" class="btn" type="button">Download .sh</button>
+          <button id="scriptCloseBtn" class="btn" type="button">Done</button>
+        </div>
+      </div>
+      <pre id="scriptText" class="code-view"></pre>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
