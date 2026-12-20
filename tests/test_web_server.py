@@ -123,13 +123,115 @@ def test_web_server_auth_paths_render_and_export(engine, grids, tmp_path):
         assert b"whatsNewModal" in combined_js
         assert b".toolbar" in _req(f"{base}/static/styles.css").read()
 
-        # Favicon & release notes metadata
+        # Favicon (ICO, PNG, Apple touch icon, SVG) & release notes metadata
         fav_resp = _req(f"{base}/favicon.ico")
-        assert fav_resp.headers.get("Content-Type") == "image/svg+xml"
-        assert b"<svg" in fav_resp.read()
+        assert fav_resp.headers.get("Content-Type") == "image/x-icon"
+        assert fav_resp.read()[:4] == b"\x00\x00\x01\x00"
+        fav32_resp = _req(f"{base}/static/favicon-32.png")
+        assert fav32_resp.headers.get("Content-Type") == "image/png"
+        assert fav32_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
+        touch_resp = _req(f"{base}/static/apple-touch-icon.png")
+        assert touch_resp.headers.get("Content-Type") == "image/png"
+        assert touch_resp.read()[:8] == b"\x89PNG\r\n\x1a\n"
         rel = boot["result"].get("release_notes", {})
         assert rel.get("current", {}).get("version") == boot["result"]["version"]
         assert rel.get("current", {}).get("highlights")
+
+        # Node vm runtime smoke test: verifies zero missing globals & What's New first-load toggle
+        import shutil
+        if shutil.which("node"):
+            smoke_js = r"""
+const fs = require("fs");
+const vm = require("vm");
+const boot = { ...JSON.parse(process.argv[1]), initial_files: [] };
+const filesRes = { dir: boot.root_dir, root_dir: boot.root_dir, parent: null, entries: [] };
+
+function runLoad(initialSeen) {
+  const els = new Map();
+  const store = new Map();
+  if (initialSeen) store.set("graticule.lastSeenVersion", initialSeen);
+  function makeEl(id = "") {
+    const classes = new Set(id === "whatsNewModal" || id === "errorBanner" ? ["hidden"] : []);
+    return {
+      id, textContent: "", innerHTML: "", value: "", checked: false, disabled: false,
+      style: { setProperty() {} }, dataset: {}, children: [], scrollWidth: 0, scrollLeft: 0,
+      classList: {
+        add(c) { classes.add(c); },
+        remove(c) { classes.delete(c); },
+        contains(c) { return classes.has(c); },
+        toggle(c, force) {
+          const on = force === undefined ? !classes.has(c) : Boolean(force);
+          if (on) classes.add(c); else classes.delete(c);
+          return on;
+        },
+      },
+      addEventListener() {}, removeEventListener() {}, setAttribute() {},
+      appendChild(child) { this.children.push(child); return child; },
+      querySelector() { return makeEl(); }, querySelectorAll() { return []; },
+      focus() {}, click() {},
+    };
+  }
+  const getEl = (id) => { if (!els.has(id)) els.set(id, makeEl(id)); return els.get(id); };
+  const ctx = {
+    window: null, console, setTimeout, clearTimeout, URL, Blob, Float32Array, Uint8Array,
+    addEventListener() {}, removeEventListener() {},
+    atob: (s) => Buffer.from(s, "base64").toString("binary"),
+    document: {
+      getElementById: getEl,
+      createElement: () => makeEl(),
+      querySelectorAll: () => [],
+      addEventListener() {},
+      documentElement: makeEl("html"),
+      body: makeEl("body"),
+      activeElement: makeEl("body"),
+    },
+    localStorage: {
+      getItem: (k) => store.has(k) ? store.get(k) : null,
+      setItem: (k, v) => store.set(k, String(v)),
+    },
+    navigator: {},
+    fetch: async (url) => ({
+      ok: true, status: 200,
+      json: async () => url.startsWith("/api/bootstrap")
+        ? { ok: true, result: boot }
+        : { ok: true, result: filesRes },
+    }),
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const f of ["graticule/web/static/app-helpers.js", "graticule/web/static/app-panels.js", "graticule/web/static/app.js"]) {
+    vm.runInContext(fs.readFileSync(f, "utf8"), ctx, { filename: f });
+  }
+  return { getEl, store };
+}
+
+(async () => {
+  const first = runLoad(null);
+  await new Promise((r) => setTimeout(r, 80));
+  if (!first.getEl("errorBanner").classList.contains("hidden")) {
+    throw new Error("Unexpected error banner on load: " + first.getEl("errorText").textContent);
+  }
+  if (first.getEl("whatsNewModal").classList.contains("hidden")) {
+    throw new Error("Expected whatsNewModal to be shown on first load");
+  }
+  if (!first.getEl("whatsNewTitle").textContent.includes(boot.version)) {
+    throw new Error("Unexpected whatsNewTitle: " + first.getEl("whatsNewTitle").textContent);
+  }
+
+  const second = runLoad(boot.version);
+  await new Promise((r) => setTimeout(r, 80));
+  if (!second.getEl("whatsNewModal").classList.contains("hidden")) {
+    throw new Error("Expected whatsNewModal to stay hidden when version already seen");
+  }
+  console.log("WEBUI_SMOKE_OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+            smoke = subprocess.run(
+                ["node", "-e", smoke_js, json.dumps(boot["result"])],
+                capture_output=True, text=True, timeout=15,
+            )
+            assert smoke.returncode == 0, f"WebUI smoke test failed:\n{smoke.stderr}\n{smoke.stdout}"
+            assert "WEBUI_SMOKE_OK" in smoke.stdout
 
         # Quick preview transcoding (JPEG & TIFF)
         jpg_resp = _req(f"{base}{res['image_url']}?download=1&format=jpg&name=field.jpg", headers=tok_hdr)

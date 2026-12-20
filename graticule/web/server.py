@@ -50,7 +50,9 @@ _LOGIN_HTML = """<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Graticule — Sign In</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/static/apple-touch-icon.png">
 <style>
   :root { color-scheme: light dark; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: Canvas; color: CanvasText; }
@@ -268,8 +270,11 @@ class GraticuleWebServer:
                         return
 
                     if path == "/favicon.ico":
-                        icon_file = STATIC_DIR / "favicon.svg"
-                        self._send_bytes(200, icon_file.read_bytes(), "image/svg+xml")
+                        ico_file = STATIC_DIR / "favicon.ico"
+                        if ico_file.is_file():
+                            self._send_bytes(200, ico_file.read_bytes(), "image/x-icon")
+                        else:
+                            self._send_bytes(200, (STATIC_DIR / "favicon-32.png").read_bytes(), "image/png")
                         return
 
                     if path.startswith("/static/"):

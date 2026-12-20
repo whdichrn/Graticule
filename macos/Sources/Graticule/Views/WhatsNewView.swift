@@ -111,24 +111,21 @@ struct WhatsNewView: View {
 
             Divider()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(entry.highlights.enumerated()), id: \.offset) { _, line in
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "sparkle")
-                                .font(.caption)
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.top, 3)
-                            Text(attributedHighlight(line))
-                                .font(.callout)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
-                        }
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(entry.highlights.enumerated()), id: \.offset) { _, line in
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "sparkle")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.top, 3)
+                        Text(attributedHighlight(line))
+                            .font(.callout)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(maxHeight: 280)
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack {
                 Spacer()
@@ -141,6 +138,7 @@ struct WhatsNewView: View {
         }
         .padding(22)
         .frame(width: 480)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func attributedHighlight(_ raw: String) -> AttributedString {
